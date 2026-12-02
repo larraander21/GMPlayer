@@ -1,0 +1,104 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [build-ios-ipa]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  FFMPEG_CACHE_PATH: Packages/GMPlayerKit/Frameworks/FFmpeg.xcframework
+
+jobs:
+  build-ios:
+    name: Build iOS IPA (unsigned)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select Xcode (latest stable 26.x)
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache FFmpeg xcframework (iOS slice)
+        id: ffmpeg-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.FFMPEG_CACHE_PATH }}
+          key: ffmpeg-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+
+      - name: Build FFmpeg xcframework (iOS slice)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: ./Scripts/build-ffmpeg.sh ios
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build iOS app (Release, unsigned, arm64)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project GMApplePlayer.xcodeproj \
+            -scheme GMApplePlayer-iOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ci-ios \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned .ipa
+        run: |
+          APP="build/ci-ios/Build/Products/Release-iphoneos/GMApplePlayer-iOS.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::Built app not found at $APP"
+            ls -la build/ci-ios/Build/Products/Release-iphoneos/ || true
+            exit 1
+          fi
+          rm -rf Payload GMPlayer-iOS.ipa
+          mkdir -p Payload
+          cp -a "$APP" Payload/
+          rm -rf Payload/GMApplePlayer-iOS.app/_CodeSignature
+          zip -r -y -q GMPlayer-iOS.ipa Payload
+          ls -lh GMPlayer-iOS.ipa
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: GMPlayer-iOS-ipa
+          path: GMPlayer-iOS.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release with IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ios-v0.1"
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "$TAG" GMPlayer-iOS.ipa \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "GMPlayer iOS (Unsigned IPA)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 15+) compiled from gastonmorixe/GMPlayer via GitHub Actions. Ready for sideloading (AltStore, SideStore, Sideloadly, TrollStore, etc.)."
+          fi
