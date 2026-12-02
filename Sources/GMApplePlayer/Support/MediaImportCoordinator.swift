@@ -33,6 +33,17 @@ final class MediaImportCoordinator {
         return types
     }()
 
+    /// Subtitle file types offered in the subtitle file picker. Including `.plainText`,
+    /// `.text`, and `.data` ensures `.srt`/`.ass`/`.ssa` files are never grayed out in
+    /// the iOS Files app even when no third-party app registers those extensions.
+    static let supportedSubtitleTypes: [UTType] = {
+        var types: [UTType] = [.plainText, .text, .utf8PlainText, .data]
+        for ext in ["srt", "vtt", "ass", "ssa"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        return types
+    }()
+
     // MARK: Intents
 
     func open(fileURL: URL) {
@@ -56,6 +67,36 @@ final class MediaImportCoordinator {
 
     func open(remoteURL: URL) {
         model.open(remoteURL: remoteURL)
+    }
+
+    /// Load an external subtitle file (.srt/.vtt/.ass) into memory while holding
+    /// security-scoped access, then attach it to the player model.
+    @discardableResult
+    func loadSubtitle(fileURL: URL) -> String? {
+        let scoped = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { fileURL.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let sub = try GMExternalSubtitle.load(from: fileURL)
+            model.setExternalSubtitle(sub)
+            return nil
+        } catch {
+            let message = error.localizedDescription
+            model.openFailed(message)
+            return message
+        }
+    }
+
+    /// Resolve a SwiftUI `.fileImporter` result for a subtitle file.
+    func handleSubtitleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case let .success(urls):
+            guard let url = urls.first else { return }
+            _ = loadSubtitle(fileURL: url)
+        case let .failure(error):
+            model.openFailed(error.localizedDescription)
+        }
     }
 
     /// Resolve a SwiftUI `.fileImporter` result.
@@ -88,6 +129,17 @@ final class MediaImportCoordinator {
             panel.allowedContentTypes = Self.supportedTypes
             if panel.runModal() == .OK, let url = panel.url {
                 open(fileURL: url)
+            }
+        }
+
+        /// Present the native open panel for a subtitle file on macOS.
+        func presentSubtitleOpenPanel() {
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            panel.allowedContentTypes = Self.supportedSubtitleTypes
+            if panel.runModal() == .OK, let url = panel.url {
+                _ = loadSubtitle(fileURL: url)
             }
         }
     #endif

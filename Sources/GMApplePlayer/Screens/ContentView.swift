@@ -42,7 +42,17 @@ struct ContentView: View {
         // light-on-dark instead of black-on-black in Light Mode. Sheets inherit it.
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showURLSheet) {
-            OpenURLSheet { url in importer.open(remoteURL: url) }
+            OpenURLSheet(
+                subtitleName: model.externalSubtitle?.name,
+                onImportSubtitle: { importer.handleSubtitleImport($0) },
+                onPickSubtitleMac: {
+                    #if os(macOS)
+                        importer.presentSubtitleOpenPanel()
+                    #endif
+                },
+                onClearSubtitle: { model.clearExternalSubtitle() },
+                onOpen: { url in importer.open(remoteURL: url) }
+            )
         }
         .sheet(isPresented: $showSettingsSheet) {
             EngineSettingsSheet()

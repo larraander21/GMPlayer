@@ -83,9 +83,18 @@ public final class GMStreamSession {
     /// fraction of the real duration).
     public let sourceTotalSize: Int64
 
+    /// Optional user-loaded external subtitle tracks (.srt/.vtt/.ass), served as
+    /// WebVTT HLS renditions alongside embedded text subtitles.
+    public let externalSubtitles: [GMExternalSubtitle]
+
     /// Open the source and build the segment plan. `targetSegmentSeconds` ~= 6 is a
     /// good default for VOD HLS.
-    public init(source: GMByteSource, targetSegmentSeconds: Double = 6.0) throws {
+    public init(
+        source: GMByteSource,
+        targetSegmentSeconds: Double = 6.0,
+        externalSubtitles: [GMExternalSubtitle] = []
+    ) throws {
+        self.externalSubtitles = externalSubtitles
         self.bridge = GMSourceBridge(source)
         self.sourceTotalSize = source.totalSize
         var errbuf = [CChar](repeating: 0, count: 256)
@@ -260,11 +269,27 @@ public final class GMStreamSession {
         }
 
         // Subtitle rendition group (TYPE=SUBTITLES, WebVTT). Text subs only; image subs
-        // (PGS/VobSub) are excluded by subtitleRenditions. AUTOSELECT=NO/DEFAULT=NO so subs
-        // stay off until the user picks one (forced tracks could flip DEFAULT later).
+        // (PGS/VobSub) are excluded by subtitleRenditions. User-loaded external subtitles
+        // are listed first with DEFAULT=YES/AUTOSELECT=YES so they appear automatically.
         let subs = subtitleRenditions
+        let allSubNames = externalSubtitles.map(\.name) + subs.map(\.displayName)
         var subNameSeen: [String: Int] = [:]
-        let subNameCounts = Dictionary(grouping: subs, by: { $0.displayName }).mapValues(\.count)
+        let subNameCounts = Dictionary(grouping: allSubNames, by: { $0 }).mapValues(\.count)
+
+        for (idx, extSub) in externalSubtitles.enumerated() {
+            var name = extSub.name
+            if (subNameCounts[name] ?? 0) > 1 {
+                subNameSeen[name, default: 0] += 1
+                name = "\(name) #\(subNameSeen[name]!)"
+            }
+            let isDefault = (idx == 0)
+            var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
+            if !extSub.language.isEmpty { line += ",LANGUAGE=\"\(extSub.language)\"" }
+            line += ",DEFAULT=\(isDefault ? "YES" : "NO"),AUTOSELECT=\(isDefault ? "YES" : "NO"),FORCED=NO"
+            line += ",URI=\"\(base)/extsubs/\(idx)/index.m3u8\"\n"
+            s += line
+        }
+
         for sub in subs {
             var name = sub.displayName
             if (subNameCounts[name] ?? 0) > 1 {
@@ -302,7 +327,7 @@ public final class GMStreamSession {
         let rc = resolvedColor
         s += ",VIDEO-RANGE=\(rc.isHDR ? (rc.isHLG ? "HLG" : "PQ") : "SDR")"
         if !auds.isEmpty { s += ",AUDIO=\"aud\"" }
-        if !subs.isEmpty { s += ",SUBTITLES=\"subs\"" }
+        if !subs.isEmpty || !externalSubtitles.isEmpty { s += ",SUBTITLES=\"subs\"" }
         s += "\n\(base)/video/index.m3u8\n"
         return s
     }
@@ -462,6 +487,45 @@ public extension GMStreamSession {
         queue.sync {
             guard let h = handle else { return "" }
             let prefix = "\(scheme)://\(host)/subs/\(source)"
+            var maxDur = 0.0
+            for i in 0 ..< segmentCount {
+                maxDur = max(maxDur, gm_stream_segment_duration(h, Int32(i)))
+            }
+            var s = "#EXTM3U\n#EXT-X-VERSION:7\n"
+            s += "#EXT-X-TARGETDURATION:\(Int(maxDur.rounded(.up)))\n"
+            s += "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+            for i in 0 ..< segmentCount {
+                let d = gm_stream_segment_duration(h, Int32(i))
+                s += "#EXTINF:\(String(format: "%.5f", d)),\n\(prefix)/seg\(i).vtt\n"
+            }
+            s += "#EXT-X-ENDLIST\n"
+            return s
+        }
+    }
+
+    /// WebVTT text segment `i` for external subtitle at `index`.
+    func externalSubtitleSegment(index: Int, _ i: Int) throws -> Data {
+        guard index >= 0, index < externalSubtitles.count else {
+            throw GMStreamError.segmentFailed("bad external subtitle index \(index)")
+        }
+        guard i >= 0, i < segmentCount else {
+            throw GMStreamError.segmentFailed("bad segment index \(i)")
+        }
+        let (segStart, segEnd): (Double, Double) = queue.sync {
+            guard let h = handle else { return (0, 0) }
+            let start = gm_stream_segment_start(h, Int32(i))
+            let end = (i + 1 < segmentCount) ? gm_stream_segment_start(h, Int32(i + 1)) : duration
+            return (start, end)
+        }
+        return externalSubtitles[index].webVTT(start: segStart, end: segEnd)
+    }
+
+    /// WebVTT media playlist for external subtitle at `index`.
+    func externalSubtitlePlaylist(index: Int, scheme: String, host: String) -> String {
+        guard index >= 0, index < externalSubtitles.count else { return "" }
+        return queue.sync {
+            guard let h = handle else { return "" }
+            let prefix = "\(scheme)://\(host)/extsubs/\(index)"
             var maxDur = 0.0
             for i in 0 ..< segmentCount {
                 maxDur = max(maxDur, gm_stream_segment_duration(h, Int32(i)))

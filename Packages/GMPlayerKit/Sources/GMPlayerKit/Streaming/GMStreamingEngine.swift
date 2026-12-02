@@ -91,12 +91,16 @@ public enum GMStreamingEngine {
         input: String,
         preference: Preference? = nil,
         targetSegmentSeconds: Double = 6.0,
+        externalSubtitles: [GMExternalSubtitle] = [],
+        allowLAN: Bool = true,
         onProbeProgress: ((_ bytesRead: Int64, _ bytesPerSec: Double) -> Void)? = nil
     ) throws -> GMStreamingPlayback {
         try makePlayback(
             input: input,
             engine: resolveKind(preference: preference),
             targetSegmentSeconds: targetSegmentSeconds,
+            externalSubtitles: externalSubtitles,
+            allowLAN: allowLAN,
             onProbeProgress: onProbeProgress
         )
     }
@@ -106,11 +110,17 @@ public enum GMStreamingEngine {
         input: String,
         engine: Kind,
         targetSegmentSeconds: Double = 6.0,
+        externalSubtitles: [GMExternalSubtitle] = [],
+        allowLAN: Bool = true,
         onProbeProgress: ((_ bytesRead: Int64, _ bytesPerSec: Double) -> Void)? = nil
     ) throws -> GMStreamingPlayback {
         let source = try makeByteSource(input: input)
         source.onProgress = onProbeProgress
-        let session = try GMStreamSession(source: source, targetSegmentSeconds: targetSegmentSeconds)
+        let session = try GMStreamSession(
+            source: source,
+            targetSegmentSeconds: targetSegmentSeconds,
+            externalSubtitles: externalSubtitles
+        )
         // OPEN/probe is done once the session is built; stop reporting so the hook
         // doesn't keep firing for normal playback segment fetches.
         source.onProgress = nil
@@ -121,8 +131,8 @@ public enum GMStreamingEngine {
             let asset = loader.makeAsset() // gmstream://stream/movie.mp4
             return GMStreamingPlayback(asset: asset, session: session, loader: loader)
         case .loopback:
-            let server = try GMLoopbackServer(session: session)
-            let base = try server.start() // http://127.0.0.1:<port>/
+            let server = try GMLoopbackServer(session: session, allowLAN: allowLAN)
+            let base = try server.start() // http://<wifi-ip-or-127.0.0.1>:<port>/
             // The multivariant master exposes every audio track as an EXT-X-MEDIA rendition
             // so the native AVKit picker lists + switches them; non-default audio is muxed
             // only when actually selected. ON by default. GM_MULTIVARIANT=0 forces the

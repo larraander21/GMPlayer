@@ -24,18 +24,22 @@
 //  Range requests are honored (AVFoundation issues them for segments).
 //
 
+import Darwin
 import Foundation
 import Network
 
 public final class GMLoopbackServer {
     private let session: GMStreamSession
     private let listener: NWListener
+    private let allowLAN: Bool
     private let queue = DispatchQueue(label: "com.gm.appleplayer.httpd", qos: .userInitiated)
     private var connections = Set<ObjectIdentifier>()
     private let lock = NSLock()
     private let debug = ProcessInfo.processInfo.environment["GM_LOADER_DEBUG"] != nil
 
     public private(set) var port: UInt16 = 0
+    public private(set) var advertisedHost = "127.0.0.1"
+    private var startError: Error?
 
     /// Diagnostics: how many distinct media-segment (segN.m4s) GET requests we have
     /// answered. For tests/harness: proves the loopback engine fetches segments
@@ -48,20 +52,38 @@ public final class GMLoopbackServer {
         return _servedSegments
     }
 
-    public init(session: GMStreamSession) throws {
+    /// When `allowLAN` is true, listens on all local interfaces and advertises the
+    /// device's Wi-Fi IPv4 address (falling back to 127.0.0.1) so AirPlay devices
+    /// on the same LAN can fetch the remuxed HLS playlists and segments directly.
+    public init(session: GMStreamSession, allowLAN: Bool = false) throws {
         self.session = session
+        self.allowLAN = allowLAN
         let params = NWParameters.tcp
-        params.requiredInterfaceType = .loopback // 127.0.0.1 only
+        params.allowLocalEndpointReuse = true
+        if !allowLAN {
+            params.requiredInterfaceType = .loopback // 127.0.0.1 only
+        }
         self.listener = try NWListener(using: params, on: .any)
     }
 
-    /// Start listening and return the base URL (http://127.0.0.1:<port>/).
+    /// Start listening and return the base URL (http://<host>:<port>/).
     public func start() throws -> URL {
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { [weak self] state in
-            if case .ready = state, let p = self?.listener.port?.rawValue {
-                self?.port = p
+            guard let self else { return }
+            switch state {
+            case .ready:
+                if let p = self.listener.port?.rawValue {
+                    self.port = p
+                    ready.signal()
+                }
+            case let .failed(err):
+                self.lock.lock()
+                self.startError = err
+                self.lock.unlock()
                 ready.signal()
+            default:
+                break
             }
         }
         listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
@@ -69,7 +91,17 @@ public final class GMLoopbackServer {
         if ready.wait(timeout: .now() + 5) == .timedOut {
             throw GMStreamError.openFailed("loopback server failed to start")
         }
-        return URL(string: "http://127.0.0.1:\(port)/")!
+        lock.lock()
+        let err = startError
+        lock.unlock()
+        if let err {
+            throw GMStreamError.openFailed("loopback server failed: \(err.localizedDescription)")
+        }
+        if port == 0 {
+            throw GMStreamError.openFailed("loopback server bound port 0")
+        }
+        advertisedHost = allowLAN ? (Self.localWiFiIPv4() ?? "127.0.0.1") : "127.0.0.1"
+        return URL(string: "http://\(advertisedHost):\(port)/")!
     }
 
     public func stop() {
@@ -125,8 +157,9 @@ public final class GMLoopbackServer {
 
         // Resolve the resource. Path components route between the multivariant
         // renditions; anything we can't build is a 404. The leading "/" yields an empty
-        // first component, so drop empties.
-        let host = "127.0.0.1:\(port)"
+        // first component, so drop empties. Use the incoming Host header when present
+        // so both local playback and LAN AirPlay clients receive reachable playlist URLs.
+        let host = Self.parseHost(in: text) ?? "\(advertisedHost):\(port)"
         let comps = path.split(separator: "?").first.map(String.init).map { p in
             p.split(separator: "/").map(String.init)
         } ?? []
@@ -172,6 +205,15 @@ public final class GMLoopbackServer {
                     return
                 }
                 (body, contentType) = resolved
+            case "extsubs":
+                // External WebVTT subtitle rendition: /extsubs/<idx>/index.m3u8 or /extsubs/<idx>/segN.vtt
+                guard comps.count >= 3, let idx = Int(comps[1]),
+                      let resolved = try externalSubtitleResource(leaf: name, index: idx, host: host)
+                else {
+                    respond(conn, status: 404, headers: [:], body: Data(), close: true)
+                    return
+                }
+                (body, contentType) = resolved
             case "init.mp4": // legacy single-variant init
                 body = try session.initSegment()
                 contentType = "video/mp4"
@@ -204,7 +246,22 @@ public final class GMLoopbackServer {
             )
         }
         if let idx = Self.vttIndex(from: leaf) {
-            return try (session.subtitleSegment(source: source, idx), "text/vtt")
+            return try (session.subtitleSegment(source: source, idx), "text/vtt; charset=utf-8")
+        }
+        return nil
+    }
+
+    /// Resolve an external subtitle rendition leaf ("index.m3u8" or "segN.vtt") for `index`.
+    private func externalSubtitleResource(leaf: String, index: Int, host: String) throws -> (Data, String)? {
+        guard index >= 0, index < session.externalSubtitles.count else { return nil }
+        if leaf == "index.m3u8" {
+            return (
+                Data(session.externalSubtitlePlaylist(index: index, scheme: "http", host: host).utf8),
+                "application/vnd.apple.mpegurl"
+            )
+        }
+        if let segIdx = Self.vttIndex(from: leaf) {
+            return try (session.externalSubtitleSegment(index: index, segIdx), "text/vtt; charset=utf-8")
         }
         return nil
     }
@@ -246,6 +303,7 @@ public final class GMLoopbackServer {
             "Content-Type": contentType,
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
         ]
         var status = 200
         var slice = body
@@ -282,6 +340,57 @@ public final class GMLoopbackServer {
     }
 
     // MARK: - Parsing helpers
+
+    /// "Host: 192.168.1.42:54321" -> "192.168.1.42:54321".
+    static func parseHost(in head: String) -> String? {
+        for line in head.split(separator: "\r\n") {
+            let l = line.lowercased()
+            guard l.hasPrefix("host:"), let colon = line.firstIndex(of: ":") else { continue }
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if !val.isEmpty { return val }
+        }
+        return nil
+    }
+
+    /// Return the device's active Wi-Fi/Ethernet IPv4 address (preferring `en0`),
+    /// or nil when offline / cellular-only.
+    static func localWiFiIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var fallback: String?
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp, !isLoopback, let sa = current.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: current.pointee.ifa_name)
+                if name.hasPrefix("en") {
+                    var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    let rc = getnameinfo(
+                        sa,
+                        socklen_t(sa.pointee.sa_len),
+                        &hostBuf,
+                        socklen_t(hostBuf.count),
+                        nil,
+                        0,
+                        NI_NUMERICHOST
+                    )
+                    if rc == 0 {
+                        let ip = String(cString: hostBuf)
+                        if !ip.hasPrefix("169.254.") {
+                            if name == "en0" { return ip }
+                            if fallback == nil { fallback = ip }
+                        }
+                    }
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return fallback
+    }
 
     /// "Range: bytes=START-END" -> (start, end?) ; end nil = open-ended.
     static func parseRange(in head: String) -> (Int, Int?)? {

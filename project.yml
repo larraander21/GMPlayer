@@ -71,6 +71,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
+        NSLocalNetworkUsageDescription: "GMPlayer uses your local Wi-Fi network to stream remuxed video and subtitles to AirPlay devices."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:

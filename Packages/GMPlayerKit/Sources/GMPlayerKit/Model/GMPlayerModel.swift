@@ -59,6 +59,8 @@ public final class GMPlayerModel: ObservableObject {
     /// Currently chosen source stream indices (-1 == auto).
     @Published public private(set) var selectedVideo: Int = -1
     @Published public private(set) var selectedAudio: Int = -1
+    /// Optional external subtitle file (.srt / .vtt / .ass) attached before playback.
+    @Published public private(set) var externalSubtitle: GMExternalSubtitle?
 
     public let player = AVPlayer()
     public let monitor = GMPlaybackMonitor()
@@ -68,6 +70,10 @@ public final class GMPlayerModel: ObservableObject {
     /// (loopback HLS, which starts instantly and seeks cleanly on huge files). The
     /// GM_PLAYER_ENGINE env var still overrides this for tests. Set it before `open`.
     public var enginePreference: GMStreamingEngine.Preference = .auto
+
+    /// When true, the in-process HLS server binds on the device's Wi-Fi LAN IP so
+    /// AirPlay receivers on the same network can fetch remuxed video/audio/subtitles.
+    public var allowLANAirPlay = true
 
     /// When true, playback restarts from the beginning when it reaches the end (loop).
     /// Persisted by the app layer (e.g. @AppStorage) and can be toggled live during
@@ -97,6 +103,10 @@ public final class GMPlayerModel: ObservableObject {
         self.engine = engine
         self.preferStreaming = preferStreaming
         player.automaticallyWaitsToMinimizeStalling = true
+        #if os(iOS) || os(tvOS)
+            player.allowsExternalPlayback = true
+            player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        #endif
     }
 
     public var backendVersion: String {
@@ -143,6 +153,21 @@ public final class GMPlayerModel: ObservableObject {
     public func openFailed(_ message: String) {
         log.error("open failed: \(message, privacy: .public)")
         state = .failed(message)
+    }
+
+    /// Attach an external subtitle file (.srt/.vtt/.ass) to be served alongside the
+    /// next video opened (appears in the native AVKit & AirPlay subtitle pickers).
+    public func setExternalSubtitle(_ subtitle: GMExternalSubtitle?) {
+        externalSubtitle = subtitle
+        if let subtitle {
+            log.info("loaded external subtitle: \(subtitle.name, privacy: .public) (\(subtitle.cues.count) cues)")
+        } else {
+            log.info("cleared external subtitle")
+        }
+    }
+
+    public func clearExternalSubtitle() {
+        setExternalSubtitle(nil)
     }
 
     /// Populate `probe` on demand. The streaming fast-path begins playback
@@ -207,8 +232,16 @@ public final class GMPlayerModel: ObservableObject {
                 Task { @MainActor in self?.updateProbe(bytesRead: bytes, bytesPerSec: bps) }
             }
             let preference = enginePreference
+            let extSubs = externalSubtitle.map { [$0] } ?? []
+            let allowLAN = allowLANAirPlay
             let playback = try await Task.detached(priority: .userInitiated) {
-                try GMStreamingEngine.makePlayback(input: input, preference: preference, onProbeProgress: onProbe)
+                try GMStreamingEngine.makePlayback(
+                    input: input,
+                    preference: preference,
+                    externalSubtitles: extSubs,
+                    allowLAN: allowLAN,
+                    onProbeProgress: onProbe
+                )
             }.value
             streaming = playback
             let ci = playback.colorInfo

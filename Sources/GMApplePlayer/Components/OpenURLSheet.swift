@@ -7,10 +7,15 @@
 import SwiftUI
 
 struct OpenURLSheet: View {
+    let subtitleName: String?
+    let onImportSubtitle: (Result<[URL], Error>) -> Void
+    let onPickSubtitleMac: () -> Void
+    let onClearSubtitle: () -> Void
     let onOpen: (URL) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var urlText = ""
+    @State private var showSubtitleImporter = false
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -24,6 +29,10 @@ struct OpenURLSheet: View {
             }
 
             urlField
+
+            #if !os(tvOS)
+                subtitleRow
+            #endif
 
             HStack {
                 Button("Cancel", role: .cancel) { dismiss() }
@@ -48,8 +57,50 @@ struct OpenURLSheet: View {
             .ignoresSafeArea()
         #endif
             .gmCompactSheet()
+        #if !os(tvOS)
+            .fileImporter(
+                isPresented: $showSubtitleImporter,
+                allowedContentTypes: MediaImportCoordinator.supportedSubtitleTypes,
+                allowsMultipleSelection: false,
+                onCompletion: onImportSubtitle
+            )
+        #endif
             .onAppear { fieldFocused = true }
     }
+
+    #if !os(tvOS)
+        private var subtitleRow: some View {
+            HStack(spacing: GMSpace.sm) {
+                Button {
+                    fieldFocused = false
+                    #if os(macOS)
+                        onPickSubtitleMac()
+                    #else
+                        showSubtitleImporter = true
+                    #endif
+                } label: {
+                    Label(
+                        subtitleName ?? "Add Subtitles (.srt / .vtt / .ass)…",
+                        systemImage: subtitleName == nil ? "captions.bubble" : "captions.bubble.fill"
+                    )
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                }
+                .gmSecondaryButton()
+
+                if subtitleName != nil {
+                    Button(action: onClearSubtitle) {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove subtitles")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    #endif
 
     /// The URL entry field. tvOS gets an explicit, high-contrast container: the
     /// system `TextField` there is borderless and invisible against the sheet until

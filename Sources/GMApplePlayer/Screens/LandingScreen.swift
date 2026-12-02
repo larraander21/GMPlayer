@@ -16,6 +16,7 @@ struct LandingScreen: View {
 
     @State private var dropTargeted = false
     @State private var showFileImporter = false
+    @State private var showSubtitleImporter = false
 
     var body: some View {
         ZStack {
@@ -45,6 +46,14 @@ struct LandingScreen: View {
                 allowedContentTypes: MediaImportCoordinator.supportedTypes,
                 allowsMultipleSelection: false
             ) { importer.handleImport($0) }
+            .background(
+                Color.clear
+                    .fileImporter(
+                        isPresented: $showSubtitleImporter,
+                        allowedContentTypes: MediaImportCoordinator.supportedSubtitleTypes,
+                        allowsMultipleSelection: false
+                    ) { importer.handleSubtitleImport($0) }
+            )
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { importer.handleDrop($0) }
             .overlay { DropHighlight(active: dropTargeted) }
         #endif
@@ -87,7 +96,17 @@ struct LandingScreen: View {
                             showFileImporter = true
                         #endif
                     },
-                    openURL: { showURLSheet = true }
+                    openURL: { showURLSheet = true },
+                    subtitleName: model.externalSubtitle?.name,
+                    subtitleCueCount: model.externalSubtitle?.cues.count ?? 0,
+                    pickSubtitle: {
+                        #if os(macOS)
+                            importer.presentSubtitleOpenPanel()
+                        #else
+                            showSubtitleImporter = true
+                        #endif
+                    },
+                    clearSubtitle: { model.clearExternalSubtitle() }
                 )
             }
         }
