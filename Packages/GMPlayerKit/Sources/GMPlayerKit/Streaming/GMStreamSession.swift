@@ -345,7 +345,7 @@ public final class GMStreamSession {
         let codecs = ([videoHLSCodec] + audioCodecTokens).joined(separator: ",")
         let v = tracks.first { $0.kind == .video }
         let avg = (sourceTotalSize > 0 && duration > 0) ? Double(sourceTotalSize) * 8.0 / duration : 30_000_000
-        let bw = max(8_000_000, Int(avg * 2.5))
+        let bw = max(45_000_000, Int(avg * 3.0))
         s += "#EXT-X-STREAM-INF:BANDWIDTH=\(bw),CODECS=\"\(codecs)\""
         if let v, v.width > 0, v.height > 0 { s += ",RESOLUTION=\(v.width)x\(v.height)" }
         if let fr = v?.frameRate, fr > 0 { s += ",FRAME-RATE=\(String(format: "%.3f", fr))" }

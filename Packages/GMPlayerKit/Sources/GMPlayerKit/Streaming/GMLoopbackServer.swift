@@ -495,7 +495,14 @@ public final class GMLoopbackServer {
             status: status,
             bytes: headOnly ? 0 : slice.count
         )
-        respond(conn, status: status, headers: headers, body: headOnly ? Data() : slice, close: true)
+        respond(
+            conn,
+            status: status,
+            headers: headers,
+            body: headOnly ? Data() : slice,
+            close: true,
+            logPath: path
+        )
     }
 
     private func respond(
@@ -503,7 +510,8 @@ public final class GMLoopbackServer {
         status: Int,
         headers: [String: String],
         body: Data,
-        close: Bool
+        close: Bool,
+        logPath: String? = nil
     ) {
         var head = "HTTP/1.1 \(status) \(Self.reason(status))\r\n"
         for (k, v) in headers {
@@ -513,22 +521,73 @@ public final class GMLoopbackServer {
         head += "Connection: close\r\n\r\n"
         var out = Data(head.utf8)
         out.append(body)
+        sendChunked(conn, data: out, offset: 0, close: close, logPath: logPath)
+    }
+
+    /// Stream response bytes in 256 KB paced chunks using `.contentProcessed` for true
+    /// TCP backpressure, then send a graceful FIN (`.finalMessage`) and wait for peer
+    /// EOF (with a 30s safety timeout) so multi-megabyte Wi-Fi segments never truncate.
+    private func sendChunked(
+        _ conn: NWConnection,
+        data: Data,
+        offset: Int,
+        close: Bool,
+        logPath: String?
+    ) {
+        let chunkSize = 256 * 1024
+        let remaining = data.count - offset
+        if remaining <= chunkSize {
+            let tail = offset == 0 ? data : data.subdata(in: offset ..< data.count)
+            conn.send(
+                content: tail,
+                contentContext: close ? .finalMessage : .defaultMessage,
+                isComplete: close,
+                completion: .contentProcessed { [weak self] error in
+                    if let error, let self, let logPath {
+                        self.recordExternalNote(endpoint: conn.endpoint, note: "  err \(logPath): \(error.localizedDescription)")
+                    }
+                    guard close else { return }
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+                        conn.cancel()
+                    }
+                    self?.queue.asyncAfter(deadline: .now() + 30.0) {
+                        conn.cancel()
+                    }
+                }
+            )
+            return
+        }
+        let end = offset + chunkSize
+        let slice = data.subdata(in: offset ..< end)
         conn.send(
-            content: out,
-            contentContext: close ? .finalMessage : .defaultMessage,
-            isComplete: close,
-            completion: .contentProcessed { [weak self] _ in
-                guard close else { return }
-                // Graceful TCP FIN was queued via `.finalMessage`; wait for peer close
-                // (or 2s timeout) before cancelling so Wi-Fi packets never get TCP RST'd.
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+            content: slice,
+            contentContext: .defaultMessage,
+            isComplete: false,
+            completion: .contentProcessed { [weak self] error in
+                if let error {
+                    if let self, let logPath {
+                        self.recordExternalNote(
+                            endpoint: conn.endpoint,
+                            note: "  cut \(logPath) @\(end / 1024)KB: \(error.localizedDescription)"
+                        )
+                    }
                     conn.cancel()
+                    return
                 }
-                self?.queue.asyncAfter(deadline: .now() + 2.0) {
-                    conn.cancel()
-                }
+                self?.sendChunked(conn, data: data, offset: end, close: close, logPath: logPath)
             }
         )
+    }
+
+    private func recordExternalNote(endpoint: NWEndpoint, note: String) {
+        let (isLocal, _) = isLocalEndpoint(endpoint)
+        guard !isLocal else { return }
+        Self.diagLock.lock()
+        Self.diagExternalLog.append(note)
+        if Self.diagExternalLog.count > 5 {
+            Self.diagExternalLog.removeFirst(Self.diagExternalLog.count - 5)
+        }
+        Self.diagLock.unlock()
     }
 
     // MARK: - Parsing helpers
