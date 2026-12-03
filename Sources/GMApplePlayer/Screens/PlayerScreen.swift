@@ -19,6 +19,9 @@
 
 import GMPlayerKit
 import SwiftUI
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 struct PlayerScreen: View {
     @ObservedObject var model: GMPlayerModel
@@ -106,10 +109,11 @@ private struct PlayerInputModifier: ViewModifier {
         #elseif os(iOS)
             // The native AVPlayerViewController auto-enters full screen and owns the
             // whole experience (controls, status bar, home indicator, and the X that
-            // returns to the landing screen). There's no custom overlay on iOS, so
-            // there's nothing to tap-toggle or hide here, adding gestures/overlays
-            // would only compete with the native full-screen player.
+            // returns to the landing screen). Keep the screen awake so iOS doesn't
+            // suspend the in-process LAN AirPlay HLS server mid-movie.
             content
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+                .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         #elseif os(tvOS)
             // The player is swapped in as the window root (no NavigationStack), so
             // the Siri Remote's Menu/Back at the root would otherwise quit the app.

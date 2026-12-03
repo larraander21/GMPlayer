@@ -22,6 +22,10 @@
 	<string>1</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>GMPlayer uses your local Wi-Fi network to stream remuxed video and subtitles to AirPlay devices.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_gmplayer-hls._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

@@ -28,65 +28,91 @@ enum EnginePreferenceStore {
 /// Persisted playback options shared between the sheet and ContentView.
 enum PlaybackPrefs {
     static let loopKey = "loopPlayback"
+    static let airPlayMuxedKey = "airPlayMuxedMode"
 }
 
 struct EngineSettingsSheet: View {
     @AppStorage(EnginePreferenceStore.key) private var enginePreference = EnginePreferenceStore.defaultValue
     @AppStorage(PlaybackPrefs.loopKey) private var loopPlayback = false
+    @AppStorage(PlaybackPrefs.airPlayMuxedKey) private var airPlayMuxedMode = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: GMSpace.lg) {
-            VStack(alignment: .leading, spacing: GMSpace.xs) {
-                Text("Playback Settings").font(.title2).bold()
-                Text("How movies are streamed to the player. Applies to the next movie you open.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: GMSpace.lg) {
+                VStack(alignment: .leading, spacing: GMSpace.xs) {
+                    Text("Playback Settings").font(.title2).bold()
+                    Text("How movies are streamed to the player. Applies to the next movie you open.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            VStack(alignment: .leading, spacing: GMSpace.sm) {
-                Text("Streaming Engine").font(.headline)
-                Picker("Streaming Engine", selection: $enginePreference) {
-                    ForEach(GMStreamingEngine.Preference.allCases, id: \.rawValue) { pref in
-                        Text(pref.label).tag(pref.rawValue)
+                VStack(alignment: .leading, spacing: GMSpace.sm) {
+                    Text("Streaming Engine").font(.headline)
+                    Picker("Streaming Engine", selection: $enginePreference) {
+                        ForEach(GMStreamingEngine.Preference.allCases, id: \.rawValue) { pref in
+                            Text(pref.label).tag(pref.rawValue)
+                        }
                     }
+                    #if os(tvOS)
+                    .pickerStyle(.inline)
+                    #else
+                    .pickerStyle(.menu)
+                    #endif
+                    .labelsHidden()
+
+                    Text(detail(for: EnginePreferenceStore.preference(from: enginePreference)))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                #if os(tvOS)
-                .pickerStyle(.inline)
-                #else
-                .pickerStyle(.menu)
-                #endif
-                .labelsHidden()
 
-                Text(detail(for: EnginePreferenceStore.preference(from: enginePreference)))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                VStack(alignment: .leading, spacing: GMSpace.sm) {
+                    Text("Playback").font(.headline)
+                    Toggle(isOn: $loopPlayback) {
+                        Label("Loop", systemImage: "repeat")
+                    }
+                    #if os(macOS)
+                    .toggleStyle(.checkbox)
+                    #endif
+                    Text("Restart the movie from the beginning when it reaches the end.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: GMSpace.sm) {
-                Text("Playback").font(.headline)
-                Toggle(isOn: $loopPlayback) {
-                    Label("Loop", systemImage: "repeat")
+                    Toggle(isOn: $airPlayMuxedMode) {
+                        Label("AirPlay Smart TV Mode (Muxed)", systemImage: "airplayvideo")
+                    }
+                    #if os(macOS)
+                    .toggleStyle(.checkbox)
+                    #endif
+                    Text("Combines video + audio into one stream. Turn ON if an AirPlay 2 TV (Samsung/LG/Roku) stalls on separate audio tracks.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                #if os(macOS)
-                .toggleStyle(.checkbox)
-                #endif
-                Text("Restart the movie from the beginning when it reaches the end.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
 
-            HStack {
-                Spacer()
-                Button("Done", action: { dismiss() })
-                    .gmDefaultAction()
-                    .gmPrimaryButton()
+                VStack(alignment: .leading, spacing: GMSpace.xs) {
+                    Text("AirPlay LAN Status").font(.headline)
+                    Text("Wi-Fi IP: \(GMLoopbackServer.currentWiFiIP ?? "Unavailable")")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Text(GMLoopbackServer.diagnosticSummary)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Done", action: { dismiss() })
+                        .gmDefaultAction()
+                        .gmPrimaryButton()
+                }
             }
+            .padding(GMSpace.xxl)
         }
-        .padding(GMSpace.xxl)
         #if os(macOS)
             .frame(width: 460)
         #elseif os(tvOS)
@@ -95,7 +121,6 @@ struct EngineSettingsSheet: View {
             .background(.thinMaterial)
             .ignoresSafeArea()
         #endif
-            .gmCompactSheet()
     }
 
     private func detail(for pref: GMStreamingEngine.Preference) -> String {

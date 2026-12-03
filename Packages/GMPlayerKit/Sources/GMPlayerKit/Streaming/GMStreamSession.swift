@@ -216,56 +216,62 @@ public final class GMStreamSession {
     // segments, so non-default audio is never muxed unless the user picks it. Audio is
     // DEMUXED (video segments carry video only), required for the picker to appear.
 
-    /// The HEVC/H.264 CODECS token for the master's video variant. AVPlayer is lenient
-    /// here; the base fourcc is enough for it to select the variant.
+    /// Full RFC 6381 CODECS token for the master's video variant. AirPlay 2 smart TVs
+    /// reject bare fourccs ("hvc1"/"avc1") without profile/level.
     private var videoHLSCodec: String {
-        guard let v = tracks.first(where: { $0.kind == .video }) else { return "hvc1" }
+        guard let v = tracks.first(where: { $0.kind == .video }) else { return "hvc1.1.6.L120.90" }
         switch v.codec {
-        case "hevc": return "hvc1"
-        case "h264": return "avc1"
-        default: return "hvc1"
+        case "hevc":
+            return resolvedColor.isHDR ? "hvc1.2.4.L150.B0" : "hvc1.1.6.L120.90"
+        case "h264":
+            return (v.width > 1920) ? "avc1.640033" : "avc1.640028"
+        default:
+            return "hvc1.1.6.L120.90"
         }
     }
 
     /// Build the multivariant master playlist: the video variant + an EXT-X-MEDIA audio
-    /// group (one rendition per playable audio track). Cheap; metadata only.
-    public func masterPlaylist(scheme: String, host: String) -> String {
+    /// group (one rendition per playable audio track), or when `muxed` is true, a single
+    /// muxed video+audio variant (`/index.m3u8`) for stricter AirPlay 2 smart TVs.
+    public func masterPlaylist(scheme: String, host: String, muxed: Bool = false) -> String {
         let base = "\(scheme)://\(host)"
         let auds = audioRenditions
         var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
 
-        // Audio rendition group. Exactly one DEFAULT=YES (the engine's selected audio,
-        // else the first). AUTOSELECT=YES so AVPlayer can pick by device language.
-        // HLS requires UNIQUE NAMEs within a group; REMUX files often have several
-        // identically-titled tracks (e.g. 3x "Surround 5.1"), so disambiguate dupes.
-        let defaultIdx = auds.firstIndex { $0.sourceIndex == selectedAudioIndex } ?? 0
-        var nameCounts: [String: Int] = [:]
-        for a in auds {
-            nameCounts[a.displayName, default: 0] += 1
-        }
-        var nameSeen: [String: Int] = [:]
-        // All distinct audio codec tokens in the group (CODECS must cover every codec a
-        // selected rendition might use, so the default's codec is always represented).
+        // All distinct audio codec tokens (CODECS must cover the active audio codec).
         var audioCodecTokens: [String] = []
         for a in auds where !audioCodecTokens.contains(a.hlsAudioCodec) {
             audioCodecTokens.append(a.hlsAudioCodec)
         }
-        for (i, a) in auds.enumerated() {
-            let isDefault = (i == defaultIdx)
-            var name = a.displayName
-            if (nameCounts[name] ?? 0) > 1 {
-                nameSeen[name, default: 0] += 1
-                name = "\(name) #\(nameSeen[name]!)"
+
+        if !muxed {
+            // Audio rendition group. Exactly one DEFAULT=YES (the engine's selected audio,
+            // else the first). AUTOSELECT=YES so AVPlayer can pick by device language.
+            // HLS requires UNIQUE NAMEs within a group; REMUX files often have several
+            // identically-titled tracks (e.g. 3x "Surround 5.1"), so disambiguate dupes.
+            let defaultIdx = auds.firstIndex { $0.sourceIndex == selectedAudioIndex } ?? 0
+            var nameCounts: [String: Int] = [:]
+            for a in auds {
+                nameCounts[a.displayName, default: 0] += 1
             }
-            var line = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"\(m3uEscape(name))\""
-            if !a.bcp47Language.isEmpty { line += ",LANGUAGE=\"\(a.bcp47Language)\"" }
-            line += ",DEFAULT=\(isDefault ? "YES" : "NO"),AUTOSELECT=YES"
-            // NB: CHANNELS is intentionally omitted. The container's channel count can
-            // disagree with the decoded stream (e.g. E-AC-3 reporting 4 vs an actual
-            // 7.1), which the HLS validator flags and AVPlayer rejects. CHANNELS is
-            // optional, so leaving it off avoids a mismatch while the picker still works.
-            line += ",URI=\"\(base)/audio/\(a.sourceIndex)/index.m3u8\"\n"
-            s += line
+            var nameSeen: [String: Int] = [:]
+            for (i, a) in auds.enumerated() {
+                let isDefault = (i == defaultIdx)
+                var name = a.displayName
+                if (nameCounts[name] ?? 0) > 1 {
+                    nameSeen[name, default: 0] += 1
+                    name = "\(name) #\(nameSeen[name]!)"
+                }
+                var line = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"\(m3uEscape(name))\""
+                if !a.bcp47Language.isEmpty { line += ",LANGUAGE=\"\(a.bcp47Language)\"" }
+                line += ",DEFAULT=\(isDefault ? "YES" : "NO"),AUTOSELECT=YES"
+                // NB: CHANNELS is intentionally omitted. The container's channel count can
+                // disagree with the decoded stream (e.g. E-AC-3 reporting 4 vs an actual
+                // 7.1), which the HLS validator flags and AVPlayer rejects. CHANNELS is
+                // optional, so leaving it off avoids a mismatch while the picker still works.
+                line += ",URI=\"\(base)/audio/\(a.sourceIndex)/index.m3u8\"\n"
+                s += line
+            }
         }
 
         // Subtitle rendition group (TYPE=SUBTITLES, WebVTT). Text subs only; image subs
@@ -306,32 +312,21 @@ public final class GMStreamSession {
             s += line
         }
 
-        // The single video variant, linked to the audio group. CODECS lists video then
-        // (one representative) audio codec; RESOLUTION + VIDEO-RANGE are REQUIRED for an
-        // HEVC variant (mediastreamvalidator rejects without them) and a realistic
-        // BANDWIDTH avoids the "measured exceeds declared" error.
+        // The single video variant, linked to the audio group (unless muxed).
         let codecs = ([videoHLSCodec] + audioCodecTokens).joined(separator: ",")
         let v = tracks.first { $0.kind == .video }
-        // BANDWIDTH must be >= the MEASURED PEAK segment bitrate or mediastreamvalidator
-        // flags "measured peak exceeds declared". We only know the AVERAGE cheaply
-        // (size*8/duration), and remux peaks run ~1.5-2x average, so declare with healthy
-        // headroom. Over-declaring on a single variant is harmless (no adaptation).
         let avg = (sourceTotalSize > 0 && duration > 0) ? Double(sourceTotalSize) * 8.0 / duration : 30_000_000
         let bw = max(8_000_000, Int(avg * 2.5))
         s += "#EXT-X-STREAM-INF:BANDWIDTH=\(bw),CODECS=\"\(codecs)\""
         if let v, v.width > 0, v.height > 0 { s += ",RESOLUTION=\(v.width)x\(v.height)" }
-        // FRAME-RATE is REQUIRED on an HDR variant (mediastreamvalidator: "HDR
-        // alternate is missing FRAME-RATE"); AVPlayer rejects the HDR stream without it.
         if let fr = v?.frameRate, fr > 0 { s += ",FRAME-RATE=\(String(format: "%.3f", fr))" }
-        // VIDEO-RANGE must match the actual transfer. Use the RESOLVED color (which probes
-        // via AVFoundation when the container left transfer unspecified), not the raw
-        // C-open `color` (often UNSPECIFIED -> SDR), or we declare SDR on a PQ stream and
-        // AVPlayer rejects the variant (-12927).
         let rc = resolvedColor
         s += ",VIDEO-RANGE=\(rc.isHDR ? (rc.isHLG ? "HLG" : "PQ") : "SDR")"
-        if !auds.isEmpty { s += ",AUDIO=\"aud\"" }
+        s += ",CLOSED-CAPTIONS=NONE"
+        if !muxed, !auds.isEmpty { s += ",AUDIO=\"aud\"" }
         if !subs.isEmpty || !externalSubtitles.isEmpty { s += ",SUBTITLES=\"subs\"" }
-        s += "\n\(base)/video/index.m3u8\n"
+        let mediaPath = muxed ? "index.m3u8" : "video/index.m3u8"
+        s += "\n\(base)/\(mediaPath)\n"
         return s
     }
 

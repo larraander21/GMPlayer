@@ -75,6 +75,10 @@ public final class GMPlayerModel: ObservableObject {
     /// AirPlay receivers on the same network can fetch remuxed video/audio/subtitles.
     public var allowLANAirPlay = true
 
+    /// When true, serves a muxed video+audio HLS stream (`/index.m3u8`) inside `master.m3u8`
+    /// for better compatibility with non-Apple AirPlay 2 smart TVs (Samsung/LG/Roku).
+    public var airPlayMuxedMode = false
+
     /// When true, playback restarts from the beginning when it reaches the end (loop).
     /// Persisted by the app layer (e.g. @AppStorage) and can be toggled live during
     /// playback. Implemented by seeking to zero on AVPlayerItemDidPlayToEndTime rather
@@ -235,12 +239,14 @@ public final class GMPlayerModel: ObservableObject {
             let preference = enginePreference
             let extSubs = externalSubtitle.map { [$0] } ?? []
             let allowLAN = allowLANAirPlay
+            let muxed = airPlayMuxedMode
             let playback = try await Task.detached(priority: .userInitiated) {
                 try GMStreamingEngine.makePlayback(
                     input: input,
                     preference: preference,
                     externalSubtitles: extSubs,
                     allowLAN: allowLAN,
+                    muxedMaster: muxed,
                     onProbeProgress: onProbe
                 )
             }.value

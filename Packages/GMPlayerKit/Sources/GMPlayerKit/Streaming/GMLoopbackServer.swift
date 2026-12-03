@@ -32,7 +32,13 @@ public final class GMLoopbackServer {
     private let session: GMStreamSession
     private let listener: NWListener
     private let allowLAN: Bool
+    private let muxedMaster: Bool
     private let queue = DispatchQueue(label: "com.gm.appleplayer.httpd", qos: .userInitiated)
+    private let workQueue = DispatchQueue(
+        label: "com.gm.appleplayer.httpd.work",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     private var connections = Set<ObjectIdentifier>()
     private let lock = NSLock()
     private let debug = ProcessInfo.processInfo.environment["GM_LOADER_DEBUG"] != nil
@@ -40,6 +46,52 @@ public final class GMLoopbackServer {
     public private(set) var port: UInt16 = 0
     public private(set) var advertisedHost = "127.0.0.1"
     private var startError: Error?
+
+    // MARK: - Live LAN / AirPlay diagnostics (surfaced in Settings)
+
+    private static let diagLock = NSLock()
+    private static var diagServerURL = "Not started yet"
+    private static var diagLocalRequests = 0
+    private static var diagExternalRequests = 0
+    private static var diagLastExternalClient = ""
+    private static var diagLastExternalPath = ""
+
+    public static var currentWiFiIP: String? {
+        localWiFiIPv4()
+    }
+
+    public static var diagnosticSummary: String {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        var lines = ["Server: \(diagServerURL)"]
+        lines.append("Requests: \(diagLocalRequests) local · \(diagExternalRequests) external (TV/AirPlay)")
+        if !diagLastExternalClient.isEmpty {
+            lines.append("Last TV: \(diagLastExternalClient) → \(diagLastExternalPath)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func recordRequest(endpoint: NWEndpoint, path: String) {
+        var clientIP = ""
+        if case let .hostPort(host, _) = endpoint {
+            clientIP = "\(host)"
+        }
+        let isLocal = clientIP.isEmpty
+            || clientIP == "127.0.0.1"
+            || clientIP == "::1"
+            || clientIP == "::ffff:127.0.0.1"
+            || clientIP == advertisedHost
+            || clientIP == "::ffff:\(advertisedHost)"
+        Self.diagLock.lock()
+        if isLocal {
+            Self.diagLocalRequests += 1
+        } else {
+            Self.diagExternalRequests += 1
+            Self.diagLastExternalClient = clientIP
+            Self.diagLastExternalPath = path
+        }
+        Self.diagLock.unlock()
+    }
 
     /// Diagnostics: how many distinct media-segment (segN.m4s) GET requests we have
     /// answered. For tests/harness: proves the loopback engine fetches segments
@@ -55,9 +107,10 @@ public final class GMLoopbackServer {
     /// When `allowLAN` is true, listens on all local interfaces and advertises the
     /// device's Wi-Fi IPv4 address (falling back to 127.0.0.1) so AirPlay devices
     /// on the same LAN can fetch the remuxed HLS playlists and segments directly.
-    public init(session: GMStreamSession, allowLAN: Bool = false) throws {
+    public init(session: GMStreamSession, allowLAN: Bool = false, muxedMaster: Bool = false) throws {
         self.session = session
         self.allowLAN = allowLAN
+        self.muxedMaster = muxedMaster
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         if !allowLAN {
@@ -101,10 +154,27 @@ public final class GMLoopbackServer {
             throw GMStreamError.openFailed("loopback server bound port 0")
         }
         advertisedHost = allowLAN ? (Self.localWiFiIPv4() ?? "127.0.0.1") : "127.0.0.1"
-        return URL(string: "http://\(advertisedHost):\(port)/")!
+        #if os(iOS)
+            if allowLAN {
+                // Advertising a Bonjour service on the active listener triggers iOS's
+                // Local Network permission dialog and authorizes inbound TV connections
+                // without delaying local playback startup.
+                listener.service = NWListener.Service(type: "_gmplayer-hls._tcp")
+            }
+        #endif
+        let url = URL(string: "http://\(advertisedHost):\(port)/")!
+        Self.diagLock.lock()
+        Self.diagServerURL = url.absoluteString + (muxedMaster ? "master.m3u8 (muxed)" : "master.m3u8")
+        Self.diagLocalRequests = 0
+        Self.diagExternalRequests = 0
+        Self.diagLastExternalClient = ""
+        Self.diagLastExternalPath = ""
+        Self.diagLock.unlock()
+        return url
     }
 
     public func stop() {
+        listener.service = nil
         listener.cancel()
     }
 
@@ -115,7 +185,8 @@ public final class GMLoopbackServer {
         receive(on: conn, buffer: Data())
     }
 
-    /// Read until we have a full request head ("\r\n\r\n"), then dispatch.
+    /// Read until we have a full request head ("\r\n\r\n"), then dispatch concurrently
+    /// so slow remote segment fetches never block new AirPlay / TV connections.
     private func receive(on conn: NWConnection, buffer: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] chunk, _, isComplete, error in
             guard let self else { return }
@@ -123,7 +194,9 @@ public final class GMLoopbackServer {
             if let chunk, !chunk.isEmpty { buf.append(chunk) }
             if let range = buf.range(of: Data("\r\n\r\n".utf8)) {
                 let head = buf.subdata(in: buf.startIndex ..< range.lowerBound)
-                handle(head: head, on: conn)
+                workQueue.async { [weak self] in
+                    self?.handle(head: head, on: conn)
+                }
                 return
             }
             if error != nil || isComplete { conn.cancel()
@@ -147,8 +220,26 @@ public final class GMLoopbackServer {
         guard parts.count >= 2 else { respond(conn, status: 400, headers: [:], body: Data(), close: true)
             return
         }
-        let method = String(parts[0])
-        let path = String(parts[1])
+        let method = String(parts[0]).uppercased()
+        var path = String(parts[1])
+        if path.hasPrefix("http://") || path.hasPrefix("https://"), let parsed = URL(string: path) {
+            path = parsed.path
+        }
+        recordRequest(endpoint: conn.endpoint, path: path)
+        if method == "OPTIONS" {
+            respond(
+                conn,
+                status: 200,
+                headers: [
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                    "Access-Control-Allow-Headers": "Range",
+                ],
+                body: Data(),
+                close: true
+            )
+            return
+        }
         let range = Self.parseRange(in: text)
         if debug {
             FileHandle.standardError
@@ -171,9 +262,9 @@ public final class GMLoopbackServer {
             switch comps.first {
             case nil, "master.m3u8", "index.m3u8": // base URL or master/legacy media
                 if comps.first == "index.m3u8" {
-                    body = Data(session.playlist(scheme: "http", host: host).utf8) // legacy single-variant
+                    body = Data(session.playlist(scheme: "http", host: host).utf8) // muxed single-variant
                 } else {
-                    body = Data(session.masterPlaylist(scheme: "http", host: host).utf8)
+                    body = Data(session.masterPlaylist(scheme: "http", host: host, muxed: muxedMaster).utf8)
                 }
                 contentType = m3u
             case "video":

@@ -93,6 +93,7 @@ public enum GMStreamingEngine {
         targetSegmentSeconds: Double = 6.0,
         externalSubtitles: [GMExternalSubtitle] = [],
         allowLAN: Bool = true,
+        muxedMaster: Bool = false,
         onProbeProgress: ((_ bytesRead: Int64, _ bytesPerSec: Double) -> Void)? = nil
     ) throws -> GMStreamingPlayback {
         try makePlayback(
@@ -101,6 +102,7 @@ public enum GMStreamingEngine {
             targetSegmentSeconds: targetSegmentSeconds,
             externalSubtitles: externalSubtitles,
             allowLAN: allowLAN,
+            muxedMaster: muxedMaster,
             onProbeProgress: onProbeProgress
         )
     }
@@ -112,6 +114,7 @@ public enum GMStreamingEngine {
         targetSegmentSeconds: Double = 6.0,
         externalSubtitles: [GMExternalSubtitle] = [],
         allowLAN: Bool = true,
+        muxedMaster: Bool = false,
         onProbeProgress: ((_ bytesRead: Int64, _ bytesPerSec: Double) -> Void)? = nil
     ) throws -> GMStreamingPlayback {
         let source = try makeByteSource(input: input)
@@ -131,7 +134,7 @@ public enum GMStreamingEngine {
             let asset = loader.makeAsset() // gmstream://stream/movie.mp4
             return GMStreamingPlayback(asset: asset, session: session, loader: loader)
         case .loopback:
-            let server = try GMLoopbackServer(session: session, allowLAN: allowLAN)
+            let server = try GMLoopbackServer(session: session, allowLAN: allowLAN, muxedMaster: muxedMaster)
             let base = try server.start() // http://<wifi-ip-or-127.0.0.1>:<port>/
             // The multivariant master exposes every audio track as an EXT-X-MEDIA rendition
             // so the native AVKit picker lists + switches them; non-default audio is muxed

@@ -19,6 +19,7 @@ struct ContentView: View {
     /// Persisted "loop the movie" toggle. Applied to the model live, so flipping it in
     /// Settings during playback takes effect immediately (and persists for next time).
     @AppStorage(PlaybackPrefs.loopKey) private var loopPlayback = false
+    @AppStorage(PlaybackPrefs.airPlayMuxedKey) private var airPlayMuxedMode = false
 
     var body: some View {
         Group {
@@ -60,10 +61,12 @@ struct ContentView: View {
         .onAppear {
             applyEnginePreference()
             model.loops = loopPlayback
+            model.airPlayMuxedMode = airPlayMuxedMode
             importer.consumeLaunchArgumentsIfFirstWindow()
         }
         .onChange(of: enginePreference) { _ in applyEnginePreference() }
         .onChange(of: loopPlayback) { model.loops = $0 }
+        .onChange(of: airPlayMuxedMode) { model.airPlayMuxedMode = $0 }
         #if os(macOS)
             .focusedSceneValue(\.playerCommands, PlayerCommandActions(
                 openFile: { importer.presentOpenPanel() },
