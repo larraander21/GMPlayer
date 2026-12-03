@@ -94,7 +94,7 @@ struct EngineSettingsSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: GMSpace.xs) {
-                    Text("AirPlay LAN Status").font(.headline)
+                    Text("AirPlay / Cast LAN Status").font(.headline)
                     Text("Wi-Fi IP: \(GMLoopbackServer.currentWiFiIP ?? "Unavailable")")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -102,6 +102,12 @@ struct EngineSettingsSheet: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if GMCastController.isSupported {
+                        Text(GMCastController.shared.diagnosticSummary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 HStack {

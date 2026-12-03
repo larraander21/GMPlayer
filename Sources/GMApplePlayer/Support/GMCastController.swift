@@ -49,6 +49,7 @@ import Foundation
 
         @Published private(set) var isCasting = false
         @Published private(set) var deviceName: String?
+        @Published private(set) var diagnosticSummary = "Cast: idle"
 
         /// Set by the app root. Return nil when nothing is open yet.
         var sourceProvider: (@MainActor () -> Source?)?
@@ -58,6 +59,12 @@ import Foundation
         private var configured = false
         private var lastRemotePosition: TimeInterval?
         private var wasPlayingRemotely = false
+        private var activeLoadRequest: GCKRequest?
+        private weak var observedClient: GCKRemoteMediaClient?
+
+        private var lastSentURL = "none"
+        private var lastLoadStatus = "none"
+        private var lastMediaState = "none"
 
         private var sessionManager: GCKSessionManager {
             GCKCastContext.sharedInstance().sessionManager
@@ -85,31 +92,57 @@ import Foundation
         /// Send the currently open movie to the connected Chromecast. Called automatically
         /// when a session starts; ALSO call it when a new movie finishes opening while a
         /// session is already active (e.g. from `.onChange(of: model.state)`).
+        /// Pass `directPlaylist: true` to send `/index.m3u8` directly instead of `/cast.m3u8`.
         @MainActor
-        func loadCurrentMedia() {
-            guard configured,
-                  let session = sessionManager.currentCastSession,
-                  let client = session.remoteMediaClient,
-                  let source = sourceProvider?()
-            else { return }
+        func loadCurrentMedia(directPlaylist: Bool = false) {
+            guard configured else {
+                lastLoadStatus = "not configured"
+                refreshDiagnostics()
+                return
+            }
+            guard let session = sessionManager.currentCastSession,
+                  let client = session.remoteMediaClient
+            else {
+                lastLoadStatus = "no active Cast session"
+                refreshDiagnostics()
+                return
+            }
+            guard let source = sourceProvider?() else {
+                lastLoadStatus = "no active LAN stream"
+                refreshDiagnostics()
+                return
+            }
+
+            let targetURL = directPlaylist
+                ? source.url.deletingLastPathComponent().appendingPathComponent("index.m3u8")
+                : source.url
 
             let meta = GCKMediaMetadata(metadataType: .movie)
             meta.setString(source.title, forKey: kGCKMetadataKeyTitle)
 
-            let builder = GCKMediaInformationBuilder(contentURL: source.url)
+            // Populate BOTH contentURL and contentID: CAF v3 receivers read contentUrl,
+            // while Cast v2 / third-party receivers (e.g. AirScreen on Fire TV) read contentId.
+            let builder = GCKMediaInformationBuilder(contentURL: targetURL)
+            builder.contentID = targetURL.absoluteString
             builder.streamType = .buffered
             builder.contentType = "application/x-mpegURL"
             builder.metadata = meta
             if let d = source.duration, d.isFinite, d > 0 { builder.streamDuration = d }
-            builder.hlsSegmentFormat = .FMP4 // our segments are fragmented MP4, not MPEG-TS
+            builder.hlsSegmentFormat = .FMP4
             builder.hlsVideoSegmentFormat = .FMP4
 
-            let request = GCKMediaLoadRequestDataBuilder()
-            request.mediaInformation = builder.build()
-            request.autoplay = NSNumber(value: true)
-            request.startTime = source.startTime.isFinite ? max(0, source.startTime) : 0
+            let requestData = GCKMediaLoadRequestDataBuilder()
+            requestData.mediaInformation = builder.build()
+            requestData.autoplay = NSNumber(value: true)
+            requestData.startTime = source.startTime.isFinite ? max(0, source.startTime) : 0
 
-            client.loadMedia(with: request.build())
+            lastSentURL = targetURL.absoluteString
+            lastLoadStatus = "sending…"
+            refreshDiagnostics()
+
+            let req = client.loadMedia(with: requestData.build())
+            req.delegate = self
+            activeLoadRequest = req
             localPlayer?.pause()
         }
 
@@ -119,16 +152,61 @@ import Foundation
             GCKCastContext.sharedInstance().presentDefaultExpandedMediaControls()
         }
 
+        // MARK: - Diagnostics
+
+        @MainActor
+        private func refreshDiagnostics() {
+            var lines: [String] = []
+            let dev = deviceName ?? "disconnected"
+            lines.append("Cast: \(isCasting ? "connected to \(dev)" : dev)")
+            if lastSentURL != "none" { lines.append("URL: \(lastSentURL)") }
+            if lastLoadStatus != "none" { lines.append("Load: \(lastLoadStatus)") }
+            if lastMediaState != "none" { lines.append("Receiver: \(lastMediaState)") }
+            diagnosticSummary = lines.joined(separator: "\n")
+        }
+
+        private static func describe(_ state: GCKMediaPlayerState, idleReason: GCKMediaPlayerIdleReason) -> String {
+            let s: String
+            switch state {
+            case .unknown: s = "unknown"
+            case .idle: s = "idle"
+            case .playing: s = "playing"
+            case .paused: s = "paused"
+            case .buffering: s = "buffering"
+            case .loading: s = "loading"
+            @unknown default: s = "state(\(state.rawValue))"
+            }
+            guard state == .idle else { return s }
+            let r: String
+            switch idleReason {
+            case .none: r = "none"
+            case .finished: r = "finished"
+            case .cancelled: r = "cancelled"
+            case .interrupted: r = "interrupted"
+            case .error: r = "ERROR"
+            @unknown default: r = "reason(\(idleReason.rawValue))"
+            }
+            return "\(s) (\(r))"
+        }
+
         // MARK: - Session lifecycle
 
         @MainActor
         fileprivate func sessionBegan(_ session: GCKCastSession, isResume: Bool) {
             isCasting = true
             deviceName = session.device.friendlyName
+            if observedClient !== session.remoteMediaClient {
+                observedClient?.remove(self)
+                observedClient = session.remoteMediaClient
+                observedClient?.add(self)
+            }
             // The phone is the media server for the Chromecast: if it sleeps/suspends,
             // segments stop flowing. Keep the screen on while casting.
             UIApplication.shared.isIdleTimerDisabled = true
-            if !isResume { loadCurrentMedia() }
+            refreshDiagnostics()
+            if !isResume || session.remoteMediaClient?.mediaStatus == nil {
+                loadCurrentMedia()
+            }
         }
 
         @MainActor
@@ -139,9 +217,16 @@ import Foundation
         }
 
         @MainActor
-        fileprivate func sessionEnded() {
+        fileprivate func sessionEnded(error: Error? = nil) {
+            observedClient?.remove(self)
+            observedClient = nil
+            activeLoadRequest = nil
             isCasting = false
             deviceName = nil
+            if let error {
+                lastLoadStatus = "session error: \(error.localizedDescription)"
+            }
+            refreshDiagnostics()
             // Only re-enable auto-lock if no local movie is currently active.
             UIApplication.shared.isIdleTimerDisabled = (localPlayer?.currentItem != nil)
             guard let player = localPlayer, let pos = lastRemotePosition else { return }
@@ -151,6 +236,35 @@ import Foundation
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
                 if resume { player.play() }
             }
+        }
+
+        @MainActor
+        fileprivate func handleRequestComplete() {
+            lastLoadStatus = "accepted by receiver"
+            refreshDiagnostics()
+        }
+
+        @MainActor
+        fileprivate func handleRequestError(_ error: GCKError) {
+            lastLoadStatus = "FAILED (\(error.code)): \(error.localizedDescription)"
+            refreshDiagnostics()
+        }
+
+        @MainActor
+        fileprivate func handleRequestAbort(_ reason: GCKRequestAbortReason) {
+            lastLoadStatus = "aborted (\(reason.rawValue))"
+            refreshDiagnostics()
+        }
+
+        @MainActor
+        fileprivate func handleMediaStatus(_ status: GCKMediaStatus?) {
+            guard let status else {
+                lastMediaState = "no media status"
+                refreshDiagnostics()
+                return
+            }
+            lastMediaState = Self.describe(status.playerState, idleReason: status.idleReason)
+            refreshDiagnostics()
         }
     }
 
@@ -174,7 +288,7 @@ import Foundation
             didEnd session: GCKCastSession,
             withError error: Error?
         ) {
-            MainActor.assumeIsolated { sessionEnded() }
+            MainActor.assumeIsolated { sessionEnded(error: error) }
         }
 
         func sessionManager(
@@ -183,7 +297,30 @@ import Foundation
             withError error: Error
         ) {
             NSLog("GMCast: failed to start session: \(error.localizedDescription)")
-            MainActor.assumeIsolated { sessionEnded() }
+            MainActor.assumeIsolated { sessionEnded(error: error) }
+        }
+    }
+
+    // MARK: - GCKRequestDelegate & GCKRemoteMediaClientListener
+
+    extension GMCastController: GCKRequestDelegate {
+        func requestDidComplete(_ request: GCKRequest) {
+            MainActor.assumeIsolated { handleRequestComplete() }
+        }
+
+        func request(_ request: GCKRequest, didFailWithError error: GCKError) {
+            NSLog("GMCast: load request failed (\(error.code)): \(error.localizedDescription)")
+            MainActor.assumeIsolated { handleRequestError(error) }
+        }
+
+        func request(_ request: GCKRequest, didAbortWith abortReason: GCKRequestAbortReason) {
+            MainActor.assumeIsolated { handleRequestAbort(abortReason) }
+        }
+    }
+
+    extension GMCastController: GCKRemoteMediaClientListener {
+        func remoteMediaClient(_ client: GCKRemoteMediaClient, didUpdate mediaStatus: GCKMediaStatus?) {
+            MainActor.assumeIsolated { handleMediaStatus(mediaStatus) }
         }
     }
 
@@ -210,12 +347,13 @@ import Foundation
 
         @Published private(set) var isCasting = false
         @Published private(set) var deviceName: String?
+        @Published private(set) var diagnosticSummary = ""
         var sourceProvider: (@MainActor () -> Source?)?
         weak var localPlayer: AVPlayer?
 
         private init() {}
         func configure(receiverAppID _: String = "") {}
-        @MainActor func loadCurrentMedia() {}
+        @MainActor func loadCurrentMedia(directPlaylist _: Bool = false) {}
         @MainActor func presentControls() {}
     }
 

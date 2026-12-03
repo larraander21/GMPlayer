@@ -265,6 +265,7 @@ public final class GMLoopbackServer {
                     "Access-Control-Allow-Origin": "*",
                     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
                     "Access-Control-Allow-Headers": "Range, Content-Type, Origin, Accept",
+                    "Access-Control-Allow-Private-Network": "true",
                 ],
                 body: Data(),
                 close: true
@@ -435,6 +436,7 @@ public final class GMLoopbackServer {
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Type",
+            "Access-Control-Allow-Private-Network": "true",
         ]
         var status = 200
         var slice = body

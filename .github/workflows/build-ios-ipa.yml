@@ -98,13 +98,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.7"
+          TAG="ios-v0.8"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.7 (Chromecast / Google Cast + AirPlay + Subtitles)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 16+) integrating Google Cast SDK (4.8.6) with Cast device picker on Landing & Player screens, dedicated /cast.m3u8 muxed HLS route with full CORS headers, expanded remote controls, and local AVPlayer pause/resume sync."
+              --title "GMPlayer iOS v0.8 (Chromecast contentID/AirScreen Fix + Live Cast Diagnostics)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 16+) setting both contentID and contentURL in Cast LOAD requests (fixing Cast v2 / AirScreen Fire TV receivers), adding Access-Control-Allow-Private-Network CORS headers, Direct HLS fallback button, and live on-screen Cast + LAN diagnostics."
           fi
