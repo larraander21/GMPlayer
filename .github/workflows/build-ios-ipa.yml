@@ -98,13 +98,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.8"
+          TAG="ios-v0.9"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.8 (Chromecast contentID/AirScreen Fix + Live Cast Diagnostics)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 16+) setting both contentID and contentURL in Cast LOAD requests (fixing Cast v2 / AirScreen Fire TV receivers), adding Access-Control-Allow-Private-Network CORS headers, Direct HLS fallback button, and live on-screen Cast + LAN diagnostics."
+              --title "GMPlayer iOS v0.9 (Graceful TCP FIN for Wi-Fi LAN + Non-blocking Init Cache + TV HTTP Log)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 16+) fixing abrupt TCP RST on Wi-Fi LAN responses (graceful TCP FIN so large HLS playlists/segments never truncate on Chromecast/AirScreen/Roku), non-blocking cached init/seg0 serving, accurate single-audio CODECS in /cast.m3u8, and per-request TV HTTP + codec diagnostics."
           fi

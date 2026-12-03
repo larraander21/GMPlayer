@@ -144,6 +144,7 @@ import Foundation
             req.delegate = self
             activeLoadRequest = req
             localPlayer?.pause()
+            localPlayer?.currentItem?.preferredForwardBufferDuration = 1
         }
 
         /// Present Google's stock expanded controls (play/pause, seek, volume, tracks).
@@ -227,6 +228,8 @@ import Foundation
                 lastLoadStatus = "session error: \(error.localizedDescription)"
             }
             refreshDiagnostics()
+            // Restore default automatic buffering for local playback.
+            localPlayer?.currentItem?.preferredForwardBufferDuration = 0
             // Only re-enable auto-lock if no local movie is currently active.
             UIApplication.shared.isIdleTimerDisabled = (localPlayer?.currentItem != nil)
             guard let player = localPlayer, let pos = lastRemotePosition else { return }
@@ -239,19 +242,22 @@ import Foundation
         }
 
         @MainActor
-        fileprivate func handleRequestComplete() {
+        fileprivate func handleRequestComplete(_ request: GCKRequest) {
+            guard request === activeLoadRequest else { return }
             lastLoadStatus = "accepted by receiver"
             refreshDiagnostics()
         }
 
         @MainActor
-        fileprivate func handleRequestError(_ error: GCKError) {
+        fileprivate func handleRequestError(_ request: GCKRequest, error: GCKError) {
+            guard request === activeLoadRequest else { return }
             lastLoadStatus = "FAILED (\(error.code)): \(error.localizedDescription)"
             refreshDiagnostics()
         }
 
         @MainActor
-        fileprivate func handleRequestAbort(_ reason: GCKRequestAbortReason) {
+        fileprivate func handleRequestAbort(_ request: GCKRequest, reason: GCKRequestAbortReason) {
+            guard request === activeLoadRequest else { return }
             lastLoadStatus = "aborted (\(reason.rawValue))"
             refreshDiagnostics()
         }
@@ -305,16 +311,16 @@ import Foundation
 
     extension GMCastController: GCKRequestDelegate {
         func requestDidComplete(_ request: GCKRequest) {
-            MainActor.assumeIsolated { handleRequestComplete() }
+            MainActor.assumeIsolated { handleRequestComplete(request) }
         }
 
         func request(_ request: GCKRequest, didFailWithError error: GCKError) {
             NSLog("GMCast: load request failed (\(error.code)): \(error.localizedDescription)")
-            MainActor.assumeIsolated { handleRequestError(error) }
+            MainActor.assumeIsolated { handleRequestError(request, error: error) }
         }
 
         func request(_ request: GCKRequest, didAbortWith abortReason: GCKRequestAbortReason) {
-            MainActor.assumeIsolated { handleRequestAbort(abortReason) }
+            MainActor.assumeIsolated { handleRequestAbort(request, reason: abortReason) }
         }
     }
 

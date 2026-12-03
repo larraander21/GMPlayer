@@ -51,12 +51,14 @@ public final class GMLoopbackServer {
 
     private static let diagLock = NSLock()
     private static var diagServerURL = "Not started yet"
+    private static var diagCodecSummary = ""
     private static var diagLocalRequests = 0
     private static var diagExternalRequests = 0
     private static var diagExternalConnections = 0
     private static var diagLastLocalPath = ""
     private static var diagLastExternalClient = ""
     private static var diagLastExternalPath = ""
+    private static var diagExternalLog: [String] = []
     private static var diagPlayerNote = ""
 
     public static var currentWiFiIP: String? {
@@ -73,12 +75,18 @@ public final class GMLoopbackServer {
         diagLock.lock()
         defer { diagLock.unlock() }
         var lines = ["Server: \(diagServerURL)"]
+        if !diagCodecSummary.isEmpty {
+            lines.append("Stream: \(diagCodecSummary)")
+        }
         lines.append("Requests: \(diagLocalRequests) local · \(diagExternalRequests) external (TCP: \(diagExternalConnections))")
         if !diagLastLocalPath.isEmpty {
             lines.append("Last local: \(diagLastLocalPath)")
         }
         if !diagLastExternalClient.isEmpty {
             lines.append("Last TV: \(diagLastExternalClient) → \(diagLastExternalPath)")
+        }
+        if !diagExternalLog.isEmpty {
+            lines.append("TV log:\n" + diagExternalLog.joined(separator: "\n"))
         }
         if !diagPlayerNote.isEmpty {
             lines.append("AirPlay: \(diagPlayerNote)")
@@ -110,6 +118,19 @@ public final class GMLoopbackServer {
             Self.diagExternalRequests += 1
             Self.diagLastExternalClient = clientIP
             Self.diagLastExternalPath = path
+        }
+        Self.diagLock.unlock()
+    }
+
+    private func recordExternalResponse(endpoint: NWEndpoint, method: String, path: String, status: Int, bytes: Int) {
+        let (isLocal, _) = isLocalEndpoint(endpoint)
+        guard !isLocal else { return }
+        let sizeStr = bytes >= 1024 ? "\(bytes / 1024)KB" : "\(bytes)B"
+        let entry = "  \(method) \(path) → \(status) (\(sizeStr))"
+        Self.diagLock.lock()
+        Self.diagExternalLog.append(entry)
+        if Self.diagExternalLog.count > 5 {
+            Self.diagExternalLog.removeFirst(Self.diagExternalLog.count - 5)
         }
         Self.diagLock.unlock()
     }
@@ -186,12 +207,14 @@ public final class GMLoopbackServer {
         let url = URL(string: "http://\(advertisedHost):\(port)/")!
         Self.diagLock.lock()
         Self.diagServerURL = url.absoluteString + (muxedMaster ? "master.m3u8 (muxed)" : "master.m3u8")
+        Self.diagCodecSummary = session.codecSummary
         Self.diagLocalRequests = 0
         Self.diagExternalRequests = 0
         Self.diagExternalConnections = 0
         Self.diagLastLocalPath = ""
         Self.diagLastExternalClient = ""
         Self.diagLastExternalPath = ""
+        Self.diagExternalLog = []
         Self.diagPlayerNote = ""
         Self.diagLock.unlock()
         return url
@@ -258,6 +281,7 @@ public final class GMLoopbackServer {
         }
         recordRequest(endpoint: conn.endpoint, path: path)
         if method == "OPTIONS" {
+            recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 200, bytes: 0)
             respond(
                 conn,
                 status: 200,
@@ -317,6 +341,7 @@ public final class GMLoopbackServer {
                 )
             case "audio":
                 guard comps.count >= 3, let src = Int(comps[1]) else {
+                    recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 404, bytes: 0)
                     respond(conn, status: 404, headers: [:], body: Data(), close: true)
                     return
                 }
@@ -332,6 +357,7 @@ public final class GMLoopbackServer {
                 guard comps.count >= 3, let src = Int(comps[1]),
                       let resolved = try subtitleResource(leaf: name, source: src, host: host)
                 else {
+                    recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 404, bytes: 0)
                     respond(conn, status: 404, headers: [:], body: Data(), close: true)
                     return
                 }
@@ -341,6 +367,7 @@ public final class GMLoopbackServer {
                 guard comps.count >= 3, let idx = Int(comps[1]),
                       let resolved = try externalSubtitleResource(leaf: name, index: idx, host: host)
                 else {
+                    recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 404, bytes: 0)
                     respond(conn, status: 404, headers: [:], body: Data(), close: true)
                     return
                 }
@@ -356,13 +383,23 @@ public final class GMLoopbackServer {
                     _servedSegments += 1
                     servedSegmentsLock.unlock()
                 } else {
+                    recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 404, bytes: 0)
                     respond(conn, status: 404, headers: [:], body: Data(), close: true)
                     return
                 }
             }
-            serve(conn, body: body, contentType: contentType, range: range, headOnly: method == "HEAD")
+            serve(
+                conn,
+                method: method,
+                path: path,
+                body: body,
+                contentType: contentType,
+                range: range,
+                headOnly: method == "HEAD"
+            )
         } catch {
             if debug { FileHandle.standardError.write(Data("[httpd] 500 \(name): \(error.localizedDescription)\n".utf8)) }
+            recordExternalResponse(endpoint: conn.endpoint, method: method, path: path, status: 500, bytes: 0)
             respond(conn, status: 500, headers: [:], body: Data(), close: true)
         }
     }
@@ -425,6 +462,8 @@ public final class GMLoopbackServer {
     /// Serve a body with optional byte-range (206) support.
     private func serve(
         _ conn: NWConnection,
+        method: String,
+        path: String,
         body: Data,
         contentType: String,
         range: (Int, Int?)?,
@@ -449,6 +488,13 @@ public final class GMLoopbackServer {
             }
         }
         headers["Content-Length"] = String(slice.count)
+        recordExternalResponse(
+            endpoint: conn.endpoint,
+            method: method,
+            path: path,
+            status: status,
+            bytes: headOnly ? 0 : slice.count
+        )
         respond(conn, status: status, headers: headers, body: headOnly ? Data() : slice, close: true)
     }
 
@@ -467,9 +513,22 @@ public final class GMLoopbackServer {
         head += "Connection: close\r\n\r\n"
         var out = Data(head.utf8)
         out.append(body)
-        conn.send(content: out, completion: .contentProcessed { _ in
-            if close { conn.cancel() }
-        })
+        conn.send(
+            content: out,
+            contentContext: close ? .finalMessage : .defaultMessage,
+            isComplete: close,
+            completion: .contentProcessed { [weak self] _ in
+                guard close else { return }
+                // Graceful TCP FIN was queued via `.finalMessage`; wait for peer close
+                // (or 2s timeout) before cancelling so Wi-Fi packets never get TCP RST'd.
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+                    conn.cancel()
+                }
+                self?.queue.asyncAfter(deadline: .now() + 2.0) {
+                    conn.cancel()
+                }
+            }
+        )
     }
 
     // MARK: - Parsing helpers

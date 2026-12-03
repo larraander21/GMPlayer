@@ -230,6 +230,20 @@ public final class GMStreamSession {
         }
     }
 
+    /// Short human-readable summary of the muxed video + audio codecs (for LAN/Cast diagnostics).
+    public var codecSummary: String {
+        var parts: [String] = []
+        if let v = tracks.first(where: { $0.sourceIndex == selectedVideoIndex }) ?? tracks.first(where: { $0.kind == .video }) {
+            let dim = (v.width > 0 && v.height > 0) ? " \(v.width)x\(v.height)" : ""
+            parts.append("\(v.codec)\(dim)")
+        }
+        if let a = tracks.first(where: { $0.sourceIndex == selectedAudioIndex }) ?? audioRenditions.first {
+            let ch = a.channels > 0 ? " \(a.channels)ch" : ""
+            parts.append("\(a.codec)\(ch)")
+        }
+        return parts.isEmpty ? "unknown" : parts.joined(separator: " · ")
+    }
+
     /// Build the multivariant master playlist: the video variant + an EXT-X-MEDIA audio
     /// group (one rendition per playable audio track), or when `muxed` is true, a single
     /// muxed video+audio variant (`/index.m3u8`) for stricter AirPlay 2 smart TVs.
@@ -244,9 +258,16 @@ public final class GMStreamSession {
         var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
 
         // All distinct audio codec tokens (CODECS must cover the active audio codec).
+        // When muxed, only the single selected audio track is present in /index.m3u8.
         var audioCodecTokens: [String] = []
-        for a in auds where !audioCodecTokens.contains(a.hlsAudioCodec) {
-            audioCodecTokens.append(a.hlsAudioCodec)
+        if muxed {
+            if let sel = auds.first(where: { $0.sourceIndex == selectedAudioIndex }) ?? auds.first {
+                audioCodecTokens.append(sel.hlsAudioCodec)
+            }
+        } else {
+            for a in auds where !audioCodecTokens.contains(a.hlsAudioCodec) {
+                audioCodecTokens.append(a.hlsAudioCodec)
+            }
         }
 
         if !muxed {
@@ -390,13 +411,23 @@ public final class GMStreamSession {
     /// ONE demux+mux pass over segment 0 and cached. Building them separately muxed
     /// seg0 twice, which over a slow remote origin doubled startup latency (two ~10s
     /// reads of the same first cluster). See makeUnit.
+    private let unit0Lock = NSLock()
     private var cachedInit: Data?
     private var cachedSeg0: Data?
 
     public func initSegment() throws -> Data {
-        try queue.sync {
-            if let c = cachedInit { return c }
+        unit0Lock.lock()
+        let fast = cachedInit
+        unit0Lock.unlock()
+        if let fast { return fast }
+        return try queue.sync {
+            unit0Lock.lock()
+            let existing = cachedInit
+            unit0Lock.unlock()
+            if let existing { return existing }
             try buildUnit0Locked()
+            unit0Lock.lock()
+            defer { unit0Lock.unlock() }
             return cachedInit ?? Data()
         }
     }
@@ -404,11 +435,22 @@ public final class GMStreamSession {
     /// Media segment `i` (moof+mdat, absolute timestamps). Segment 0 is served from
     /// the cached single-pass unit so it is never muxed twice.
     public func segment(_ i: Int) throws -> Data {
-        try queue.sync {
+        if i == 0 {
+            unit0Lock.lock()
+            let fast = cachedSeg0
+            unit0Lock.unlock()
+            if let fast { return fast }
+        }
+        return try queue.sync {
             guard let h = handle else { throw GMStreamError.segmentFailed("closed") }
             if i == 0 {
-                if let c = cachedSeg0 { return c }
+                unit0Lock.lock()
+                let existing = cachedSeg0
+                unit0Lock.unlock()
+                if let existing { return existing }
                 try buildUnit0Locked()
+                unit0Lock.lock()
+                defer { unit0Lock.unlock() }
                 return cachedSeg0 ?? Data()
             }
             return try Self.build { buf, err in gm_stream_make_segment(h, Int32(i), buf, err, 256) }
@@ -427,8 +469,12 @@ public final class GMStreamSession {
         }
         let split = Int(moovEnd)
         guard split > 0, split < unit.count else { throw GMStreamError.segmentFailed("bad moov split") }
-        cachedInit = unit.subdata(in: 0 ..< split)
-        cachedSeg0 = unit.subdata(in: split ..< unit.count)
+        let initData = unit.subdata(in: 0 ..< split)
+        let seg0Data = unit.subdata(in: split ..< unit.count)
+        unit0Lock.lock()
+        cachedInit = initData
+        cachedSeg0 = seg0Data
+        unit0Lock.unlock()
     }
 
     // ── Demuxed per-rendition segments (multivariant HLS) ──────────────────────
