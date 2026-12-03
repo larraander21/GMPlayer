@@ -91,6 +91,7 @@ COMMON_FLAGS=(
   --disable-programs --disable-doc --disable-debug
   --disable-shared --enable-static --enable-pic --enable-small
   --disable-autodetect
+  --enable-zlib --enable-bzlib
   --enable-avformat --enable-avcodec
   --disable-avdevice --disable-avfilter --disable-swscale
   --disable-swresample
@@ -164,6 +165,7 @@ build_slice() {
     --extra-cflags="$cflags" --extra-ldflags="$ldflags" \
     "${flags[@]}" >"$BUILD_ROOT/configure-$slice.log" 2>&1 || {
       echo "    configure FAILED; tail of log:"; tail -25 "$BUILD_ROOT/configure-$slice.log"; exit 1; }
+  grep -E "CONFIG_(ZLIB|BZLIB) " config.h || true
 
   echo "    make -j$(sysctl -n hw.ncpu) ..."
   make -j"$(sysctl -n hw.ncpu)" >"$BUILD_ROOT/make-$slice.log" 2>&1 || {

@@ -297,8 +297,11 @@ public final class GMStreamSession {
                 name = "\(name) #\(subNameSeen[name]!)"
             }
             var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
-            if !sub.bcp47Language.isEmpty { line += ",LANGUAGE=\"\(sub.bcp47Language)\"" }
-            line += ",DEFAULT=NO,AUTOSELECT=YES,FORCED=NO"
+            let lang = sub.bcp47Language
+            if !lang.isEmpty, lang.lowercased() != "und" {
+                line += ",LANGUAGE=\"\(m3uEscape(lang))\""
+            }
+            line += ",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO"
             line += ",URI=\"\(base)/subs/\(sub.sourceIndex)/index.m3u8\"\n"
             s += line
         }
@@ -374,7 +377,10 @@ public final class GMStreamSession {
     }
 
     private func m3uEscape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\"", with: "'")
+        s
+            .replacingOccurrences(of: "\"", with: "'")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
     }
 
     /// The fMP4 init segment (ftyp+moov) + the first media segment, both produced from

@@ -950,13 +950,14 @@ int gm_stream_subtitle_segment(gm_stream *s, int src, int i, gm_buf *out, char *
 
     AVCodecContext *dec = open_sub_decoder(s, src);
     int can_raw_text = (ist->codecpar->codec_id == AV_CODEC_ID_SUBRIP ||
+                        ist->codecpar->codec_id == AV_CODEC_ID_SRT ||
                         ist->codecpar->codec_id == AV_CODEC_ID_TEXT ||
                         ist->codecpar->codec_id == AV_CODEC_ID_WEBVTT);
     if (!dec && !can_raw_text) { set_err(err, errlen, "open sub decoder", 0); return -1; }
 
     // Seek on the VIDEO stream (Matroska Cues index video keyframes, not subtitle
     // streams). Seeking directly on `src` fails or lands at byte 0 on most MKVs.
-    double seek_to = seg_start > 15.0 ? seg_start - 15.0 : 0.0;
+    double seek_to = seg_start > 6.0 ? seg_start - 6.0 : 0.0;
     int seek_stream = (s->video_in >= 0) ? s->video_in : src;
     AVStream *seek_st = s->in->streams[seek_stream];
     int64_t seek_ts = (int64_t)(seek_to / av_q2d(seek_st->time_base) + 0.5);
