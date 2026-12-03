@@ -92,13 +92,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.2"
+          TAG="ios-v0.3"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.2 (AirPlay LAN + External Subtitles)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 15+) compiled from gastonmorixe/GMPlayer with LAN Wi-Fi HLS server for AirPlay Video and external subtitle file support (.srt, .vtt, .ass/.ssa)."
+              --title "GMPlayer iOS v0.3 (Fixed Embedded & External Subtitles + AirPlay LAN)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 15+) with fixed embedded SubRip/MKV subtitle seeking & WebVTT sync (MPEGTS:0, UINT32_MAX guard), hardened external subtitle parser (UTF-16/UTF-8/CP1252, SRT/VTT/ASS/SBV/SUB/TTML), and LAN Wi-Fi HLS server for AirPlay."
           fi

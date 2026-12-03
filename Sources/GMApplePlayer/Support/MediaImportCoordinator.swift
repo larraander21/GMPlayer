@@ -38,7 +38,7 @@ final class MediaImportCoordinator {
     /// the iOS Files app even when no third-party app registers those extensions.
     static let supportedSubtitleTypes: [UTType] = {
         var types: [UTType] = [.plainText, .text, .utf8PlainText, .data]
-        for ext in ["srt", "vtt", "ass", "ssa"] {
+        for ext in ["srt", "vtt", "ass", "ssa", "sbv", "sub", "ttml", "xml"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
         return types

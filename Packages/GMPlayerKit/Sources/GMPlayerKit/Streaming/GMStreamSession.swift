@@ -298,7 +298,7 @@ public final class GMStreamSession {
             }
             var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
             if !sub.bcp47Language.isEmpty { line += ",LANGUAGE=\"\(sub.bcp47Language)\"" }
-            line += ",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO"
+            line += ",DEFAULT=NO,AUTOSELECT=YES,FORCED=NO"
             line += ",URI=\"\(base)/subs/\(sub.sourceIndex)/index.m3u8\"\n"
             s += line
         }
@@ -492,7 +492,7 @@ public extension GMStreamSession {
                 maxDur = max(maxDur, gm_stream_segment_duration(h, Int32(i)))
             }
             var s = "#EXTM3U\n#EXT-X-VERSION:7\n"
-            s += "#EXT-X-TARGETDURATION:\(Int(maxDur.rounded(.up)))\n"
+            s += "#EXT-X-TARGETDURATION:\(max(1, Int(maxDur.rounded(.up))))\n"
             s += "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
             for i in 0 ..< segmentCount {
                 let d = gm_stream_segment_duration(h, Int32(i))
@@ -531,7 +531,7 @@ public extension GMStreamSession {
                 maxDur = max(maxDur, gm_stream_segment_duration(h, Int32(i)))
             }
             var s = "#EXTM3U\n#EXT-X-VERSION:7\n"
-            s += "#EXT-X-TARGETDURATION:\(Int(maxDur.rounded(.up)))\n"
+            s += "#EXT-X-TARGETDURATION:\(max(1, Int(maxDur.rounded(.up))))\n"
             s += "#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
             for i in 0 ..< segmentCount {
                 let d = gm_stream_segment_duration(h, Int32(i))

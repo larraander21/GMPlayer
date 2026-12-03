@@ -688,6 +688,7 @@ int gm_stream_selected_audio(const gm_stream *s) { return s ? s->audio_in : -1; 
 static int is_text_subtitle(enum AVCodecID id) {
     switch (id) {
         case AV_CODEC_ID_SUBRIP:
+        case AV_CODEC_ID_SRT:
         case AV_CODEC_ID_TEXT:
         case AV_CODEC_ID_ASS:
         case AV_CODEC_ID_SSA:
@@ -875,22 +876,44 @@ static void vtt_time(gm_buf *b, double t) {
 }
 
 // Extract the displayable text from one ASS dialogue line ("...,Text") into `b`,
-// stripping {\override} tags and converting "\N"/"\n" to real newlines. subrip/ass/
-// mov_text decoders all set rect->ass in this canonical 9-comma dialogue format.
+// stripping {\override} tags and converting "\N"/"\n" to real newlines. FFmpeg's
+// subrip/ass/mov_text decoders put 8-comma "ReadOrder,Layer,Style,Name,ML,MR,MV,Effect,Text"
+// in rect->ass (or 9-comma "Dialogue: Layer,Start,End,..." in raw ASS).
 static void vtt_emit_ass_text(gm_buf *b, const char *ass) {
     if (!ass) return;
-    // Skip the first 8 commas (Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect)
     const char *p = ass;
-    for (int commas = 0; *p && commas < 8; p++) if (*p == ',') commas++;
-    // p now points at the Text field (may itself contain commas; keep all of it).
+    int target_commas = (strncmp(ass, "Dialogue:", 9) == 0) ? 9 : 8;
+    int found = 0;
+    for (const char *q = ass; *q; q++) {
+        if (*q == ',') {
+            found++;
+            if (found == target_commas) { p = q + 1; break; }
+        }
+    }
     int brace = 0;
     for (; *p; p++) {
         if (*p == '{') { brace = 1; continue; }
         if (*p == '}') { brace = 0; continue; }
         if (brace) continue;
         if (p[0] == '\\' && (p[1] == 'N' || p[1] == 'n')) { vtt_append(b, "\n", 1); p++; continue; }
+        if (p[0] == '\\' && p[1] == 'h') { vtt_append(b, " ", 1); p++; continue; }
         if (*p == '\r') continue;
         vtt_append(b, p, 1);
+    }
+}
+
+// Append raw UTF-8 subtitle text (stripping \r and {\...} override tags).
+static void vtt_emit_plain_text(gm_buf *b, const uint8_t *data, int size) {
+    if (!data || size <= 0) return;
+    int brace = 0;
+    for (int j = 0; j < size; j++) {
+        char c = (char)data[j];
+        if (c == '\0') break;
+        if (c == '{') { brace = 1; continue; }
+        if (c == '}') { brace = 0; continue; }
+        if (brace) continue;
+        if (c == '\r') continue;
+        vtt_append(b, &c, 1);
     }
 }
 
@@ -922,69 +945,98 @@ int gm_stream_subtitle_segment(gm_stream *s, int src, int i, gm_buf *out, char *
     double seg_end = (i + 1 < s->n_seg) ? s->seg_starts[i + 1] : s->duration;
 
     out->len = 0;
-    // Fixed header matching Apple's mediasubtitlesegmenter (MPEGTS:900000 = 10s @ 90kHz,
-    // LOCAL 0 -> WebVTT cue times ARE absolute media times).
-    vtt_append(out, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n", -1);
+    // Align WebVTT LOCAL 00:00:00.000 with fMP4 tfdt = 0 (MPEGTS:0).
+    vtt_append(out, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n", -1);
 
     AVCodecContext *dec = open_sub_decoder(s, src);
-    if (!dec) { set_err(err, errlen, "open sub decoder", 0); return -1; }
+    int can_raw_text = (ist->codecpar->codec_id == AV_CODEC_ID_SUBRIP ||
+                        ist->codecpar->codec_id == AV_CODEC_ID_TEXT ||
+                        ist->codecpar->codec_id == AV_CODEC_ID_WEBVTT);
+    if (!dec && !can_raw_text) { set_err(err, errlen, "open sub decoder", 0); return -1; }
 
-    // Seek a little before the segment so a cue that STARTED earlier but is still on
-    // screen at seg_start is decoded and emitted (overlap rule).
-    double seek_to = seg_start > 30.0 ? seg_start - 30.0 : 0.0;
-    int64_t seek_ts = (int64_t)(seek_to / av_q2d(ist->time_base) + 0.5);
-    av_seek_frame(s->in, src, seek_ts, AVSEEK_FLAG_BACKWARD);
+    // Seek on the VIDEO stream (Matroska Cues index video keyframes, not subtitle
+    // streams). Seeking directly on `src` fails or lands at byte 0 on most MKVs.
+    double seek_to = seg_start > 15.0 ? seg_start - 15.0 : 0.0;
+    int seek_stream = (s->video_in >= 0) ? s->video_in : src;
+    AVStream *seek_st = s->in->streams[seek_stream];
+    int64_t seek_ts = (int64_t)(seek_to / av_q2d(seek_st->time_base) + 0.5);
+    if (av_seek_frame(s->in, seek_stream, seek_ts, AVSEEK_FLAG_BACKWARD) < 0) {
+        av_seek_frame(s->in, -1, (int64_t)(seek_to * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+    }
 
     AVPacket *pkt = av_packet_alloc();
     AVSubtitle sub;
     int got = 0, ncues = 0, guard = 0;
     while (guard++ < 100000 && av_read_frame(s->in, pkt) >= 0) {
+        // Stop promptly once the interleaved video stream moves past seg_end so quiet
+        // scenes (no subtitles) don't read megabytes ahead and stall the stream queue.
+        if (s->video_in >= 0 && pkt->stream_index == s->video_in) {
+            int64_t vraw = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+            if (vraw != AV_NOPTS_VALUE) {
+                double vpts = vraw * av_q2d(s->in->streams[s->video_in]->time_base);
+                if (vpts >= seg_end + 2.0) { av_packet_unref(pkt); break; }
+            }
+            av_packet_unref(pkt);
+            continue;
+        }
         if (pkt->stream_index != src) { av_packet_unref(pkt); continue; }
-        double pts = (pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts) * av_q2d(ist->time_base);
+
+        int64_t raw_ts = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
+        if (raw_ts == AV_NOPTS_VALUE) { av_packet_unref(pkt); continue; }
+        double pts = raw_ts * av_q2d(ist->time_base);
         double dur = pkt->duration > 0 ? pkt->duration * av_q2d(ist->time_base) : 0.0;
-        // Past this segment (account for cues that may carry their own display window).
         if (pts >= seg_end) { av_packet_unref(pkt); break; }
 
-        memset(&sub, 0, sizeof(sub));
-        int ok = avcodec_decode_subtitle2(dec, &sub, &got, pkt);
-        av_packet_unref(pkt);
-        if (ok < 0 || !got) { if (got) avsubtitle_free(&sub); continue; }
+        gm_buf text = {0};
+        double cstart = pts;
+        double cend = (dur > 0) ? (pts + dur) : (pts + 5.0);
 
-        // Cue times: prefer the subtitle's own display window (start/end_display_time are
-        // ms relative to pts); fall back to the packet duration.
-        double cstart = pts + sub.start_display_time / 1000.0;
-        double cend = (sub.end_display_time > sub.start_display_time)
-            ? pts + sub.end_display_time / 1000.0
-            : (dur > 0 ? pts + dur : pts + 5.0);
-
-        // Overlap test against [seg_start, seg_end): keep the cue if it is visible at any
-        // point inside this segment.
-        if (cend > seg_start && cstart < seg_end) {
-            gm_buf text = {0};
-            for (unsigned r = 0; r < sub.num_rects; r++) {
-                AVSubtitleRect *rect = sub.rects[r];
-                if (rect->ass) vtt_emit_ass_text(&text, rect->ass);
-                else if (rect->text) vtt_append(&text, rect->text, -1);
-                if (r + 1 < sub.num_rects) vtt_append(&text, "\n", 1);
+        got = 0;
+        if (dec) {
+            memset(&sub, 0, sizeof(sub));
+            int ok = avcodec_decode_subtitle2(dec, &sub, &got, pkt);
+            if (ok >= 0 && got) {
+                cstart = pts + sub.start_display_time / 1000.0;
+                // Guard against UINT32_MAX (~4.29e9 ms) that FFmpeg's subrip decoder sets
+                // when the real duration lives in pkt->duration instead of inside the packet.
+                int valid_end = (sub.end_display_time > sub.start_display_time &&
+                                 sub.end_display_time < 36000000U);
+                if (valid_end) {
+                    cend = pts + sub.end_display_time / 1000.0;
+                }
+                for (unsigned r = 0; r < sub.num_rects; r++) {
+                    AVSubtitleRect *rect = sub.rects[r];
+                    if (rect->ass) vtt_emit_ass_text(&text, rect->ass);
+                    else if (rect->text) vtt_append(&text, rect->text, -1);
+                    if (r + 1 < sub.num_rects) vtt_append(&text, "\n", 1);
+                }
+                avsubtitle_free(&sub);
+            } else if (got) {
+                avsubtitle_free(&sub);
             }
-            // Trim trailing whitespace/newlines.
-            while (text.len > 0 && (text.data[text.len - 1] == '\n' || text.data[text.len - 1] == ' '))
-                text.len--;
-            if (text.len > 0) {
-                vtt_time(out, cstart);
-                vtt_append(out, " --> ", 5);
-                vtt_time(out, cend);
-                vtt_append(out, "\n", 1);
-                vtt_append(out, (const char *)text.data, text.len);
-                vtt_append(out, "\n\n", 2);
-                ncues++;
-            }
-            free(text.data);
         }
-        avsubtitle_free(&sub);
+        if (text.len == 0 && can_raw_text && pkt->data && pkt->size > 0) {
+            vtt_emit_plain_text(&text, pkt->data, pkt->size);
+        }
+        av_packet_unref(pkt);
+
+        // Trim trailing whitespace/newlines.
+        while (text.len > 0 && (text.data[text.len - 1] == '\n' || text.data[text.len - 1] == ' '))
+            text.len--;
+        // Overlap test against [seg_start, seg_end): keep the cue if visible inside segment.
+        if (text.len > 0 && cend > seg_start && cstart < seg_end) {
+            vtt_time(out, cstart);
+            vtt_append(out, " --> ", 5);
+            vtt_time(out, cend);
+            vtt_append(out, "\n", 1);
+            vtt_append(out, (const char *)text.data, text.len);
+            vtt_append(out, "\n\n", 2);
+            ncues++;
+        }
+        free(text.data);
     }
     av_packet_free(&pkt);
-    avcodec_free_context(&dec);
+    if (dec) avcodec_free_context(&dec);
     (void)ncues;
     return 0;
 }

@@ -160,6 +160,7 @@ public final class GMPlayerModel: ObservableObject {
     public func setExternalSubtitle(_ subtitle: GMExternalSubtitle?) {
         externalSubtitle = subtitle
         if let subtitle {
+            if case .failed = state { state = .idle }
             log.info("loaded external subtitle: \(subtitle.name, privacy: .public) (\(subtitle.cues.count) cues)")
         } else {
             log.info("cleared external subtitle")
