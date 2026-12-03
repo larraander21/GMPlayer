@@ -64,6 +64,7 @@ struct PlayerTopBar: View {
     @ViewBuilder
     private var buttonCluster: some View {
         let buttons = HStack(spacing: GMSpace.sm) {
+            GMCastButton()
             GlassIconButton(
                 systemImage: showHUD ? "info.circle.fill" : "info.circle",
                 label: showHUD ? "Hide diagnostics" : "Show diagnostics"

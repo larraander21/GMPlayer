@@ -233,7 +233,12 @@ public final class GMStreamSession {
     /// Build the multivariant master playlist: the video variant + an EXT-X-MEDIA audio
     /// group (one rendition per playable audio track), or when `muxed` is true, a single
     /// muxed video+audio variant (`/index.m3u8`) for stricter AirPlay 2 smart TVs.
-    public func masterPlaylist(scheme: String, host: String, muxed: Bool = false) -> String {
+    public func masterPlaylist(
+        scheme: String,
+        host: String,
+        muxed: Bool = false,
+        includeSubtitles: Bool = true
+    ) -> String {
         let base = "\(scheme)://\(host)"
         let auds = audioRenditions
         var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
@@ -277,39 +282,42 @@ public final class GMStreamSession {
         // Subtitle rendition group (TYPE=SUBTITLES, WebVTT). Text subs only; image subs
         // (PGS/VobSub) are excluded by subtitleRenditions. User-loaded external subtitles
         // are listed first with DEFAULT=YES/AUTOSELECT=YES so they appear automatically.
-        let subs = subtitleRenditions
-        let allSubNames = externalSubtitles.map(\.name) + subs.map(\.displayName)
-        var subNameSeen: [String: Int] = [:]
-        let subNameCounts = Dictionary(grouping: allSubNames, by: { $0 }).mapValues(\.count)
+        let subs = includeSubtitles ? subtitleRenditions : []
+        let extSubs = includeSubtitles ? externalSubtitles : []
+        if includeSubtitles {
+            let allSubNames = extSubs.map(\.name) + subs.map(\.displayName)
+            var subNameSeen: [String: Int] = [:]
+            let subNameCounts = Dictionary(grouping: allSubNames, by: { $0 }).mapValues(\.count)
 
-        for (idx, extSub) in externalSubtitles.enumerated() {
-            var name = extSub.name
-            if (subNameCounts[name] ?? 0) > 1 {
-                subNameSeen[name, default: 0] += 1
-                name = "\(name) #\(subNameSeen[name]!)"
+            for (idx, extSub) in extSubs.enumerated() {
+                var name = extSub.name
+                if (subNameCounts[name] ?? 0) > 1 {
+                    subNameSeen[name, default: 0] += 1
+                    name = "\(name) #\(subNameSeen[name]!)"
+                }
+                let isDefault = (idx == 0)
+                var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
+                if !extSub.language.isEmpty { line += ",LANGUAGE=\"\(extSub.language)\"" }
+                line += ",DEFAULT=\(isDefault ? "YES" : "NO"),AUTOSELECT=\(isDefault ? "YES" : "NO"),FORCED=NO"
+                line += ",URI=\"\(base)/extsubs/\(idx)/index.m3u8\"\n"
+                s += line
             }
-            let isDefault = (idx == 0)
-            var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
-            if !extSub.language.isEmpty { line += ",LANGUAGE=\"\(extSub.language)\"" }
-            line += ",DEFAULT=\(isDefault ? "YES" : "NO"),AUTOSELECT=\(isDefault ? "YES" : "NO"),FORCED=NO"
-            line += ",URI=\"\(base)/extsubs/\(idx)/index.m3u8\"\n"
-            s += line
-        }
 
-        for sub in subs {
-            var name = sub.displayName
-            if (subNameCounts[name] ?? 0) > 1 {
-                subNameSeen[name, default: 0] += 1
-                name = "\(name) #\(subNameSeen[name]!)"
+            for sub in subs {
+                var name = sub.displayName
+                if (subNameCounts[name] ?? 0) > 1 {
+                    subNameSeen[name, default: 0] += 1
+                    name = "\(name) #\(subNameSeen[name]!)"
+                }
+                var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
+                let lang = sub.bcp47Language
+                if !lang.isEmpty, lang.lowercased() != "und" {
+                    line += ",LANGUAGE=\"\(m3uEscape(lang))\""
+                }
+                line += ",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO"
+                line += ",URI=\"\(base)/subs/\(sub.sourceIndex)/index.m3u8\"\n"
+                s += line
             }
-            var line = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(m3uEscape(name))\""
-            let lang = sub.bcp47Language
-            if !lang.isEmpty, lang.lowercased() != "und" {
-                line += ",LANGUAGE=\"\(m3uEscape(lang))\""
-            }
-            line += ",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO"
-            line += ",URI=\"\(base)/subs/\(sub.sourceIndex)/index.m3u8\"\n"
-            s += line
         }
 
         // The single video variant, linked to the audio group (unless muxed).
@@ -324,7 +332,7 @@ public final class GMStreamSession {
         s += ",VIDEO-RANGE=\(rc.isHDR ? (rc.isHLG ? "HLG" : "PQ") : "SDR")"
         s += ",CLOSED-CAPTIONS=NONE"
         if !muxed, !auds.isEmpty { s += ",AUDIO=\"aud\"" }
-        if !subs.isEmpty || !externalSubtitles.isEmpty { s += ",SUBTITLES=\"subs\"" }
+        if includeSubtitles, !subs.isEmpty || !extSubs.isEmpty { s += ",SUBTITLES=\"subs\"" }
         let mediaPath = muxed ? "index.m3u8" : "video/index.m3u8"
         s += "\n\(base)/\(mediaPath)\n"
         return s

@@ -23,10 +23,12 @@
 	<key>AVInitialRouteSharingPolicy</key>
 	<string>LongFormVideo</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>GMPlayer uses your local Wi-Fi network to stream remuxed video and subtitles to AirPlay devices.</string>
+	<string>GMPlayer uses your local Wi-Fi network to discover Chromecast devices and stream remuxed video and subtitles to AirPlay and Chromecast receivers.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_gmplayer-hls._tcp</string>
+		<string>_googlecast._tcp</string>
+		<string>_CC1AD845._googlecast._tcp</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

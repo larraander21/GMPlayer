@@ -264,7 +264,7 @@ public final class GMLoopbackServer {
                 headers: [
                     "Access-Control-Allow-Origin": "*",
                     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-                    "Access-Control-Allow-Headers": "Range",
+                    "Access-Control-Allow-Headers": "Range, Content-Type, Origin, Accept",
                 ],
                 body: Data(),
                 close: true
@@ -291,11 +291,19 @@ public final class GMLoopbackServer {
             let body: Data
             let contentType: String
             switch comps.first {
-            case nil, "master.m3u8", "index.m3u8": // base URL or master/legacy media
+            case nil, "master.m3u8", "index.m3u8", "cast.m3u8": // base URL or master/legacy/cast media
                 if comps.first == "index.m3u8" {
                     body = Data(session.playlist(scheme: "http", host: host).utf8) // muxed single-variant
                 } else {
-                    body = Data(session.masterPlaylist(scheme: "http", host: host, muxed: muxedMaster).utf8)
+                    let isCast = (comps.first == "cast.m3u8")
+                    body = Data(
+                        session.masterPlaylist(
+                            scheme: "http",
+                            host: host,
+                            muxed: muxedMaster || isCast,
+                            includeSubtitles: !isCast
+                        ).utf8
+                    )
                 }
                 contentType = m3u
             case "video":
@@ -426,6 +434,7 @@ public final class GMLoopbackServer {
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Type",
         ]
         var status = 200
         var slice = body

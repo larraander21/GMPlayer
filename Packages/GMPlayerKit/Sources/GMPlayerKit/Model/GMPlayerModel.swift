@@ -113,8 +113,26 @@ public final class GMPlayerModel: ObservableObject {
         #endif
     }
 
+    /// When true, suppresses local AVPlayer autoplay / auto-loop (used while an external
+    /// Chromecast session owns playback so the local player stays paused).
+    public var suppressLocalAutoplay = false
+
     public var backendVersion: String {
         engine.backendVersion
+    }
+
+    /// The LAN HTTP HLS URL of the active loopback streaming server, or nil when not
+    /// streaming over HTTP (e.g. idle, batch remux, or resource-loader mode).
+    public var streamingAssetURL: URL? {
+        guard let playback = streaming, playback.isLoopback else { return nil }
+        return playback.asset.url
+    }
+
+    /// Known duration (seconds) of the active streaming session, available immediately
+    /// before AVPlayerItem finishes loading its playlists.
+    public var streamingDuration: TimeInterval? {
+        guard let d = streaming?.duration, d.isFinite, d > 0 else { return nil }
+        return d
     }
 
     public var isBusy: Bool {
@@ -363,7 +381,9 @@ public final class GMPlayerModel: ObservableObject {
                 knownTransferName: knownTransferName
             )
             state = .readyToPlay
-            player.play()
+            if !suppressLocalAutoplay {
+                player.play()
+            }
         } else {
             // Single-fMP4 / batch: start the moment the buffer is non-empty, skipping the
             // long many-moof buffering-rate evaluation. A small forward buffer keeps start
@@ -379,8 +399,10 @@ public final class GMPlayerModel: ObservableObject {
                 knownTransferName: knownTransferName
             )
             state = .readyToPlay
-            // playImmediately starts at rate 1.0 without waiting to minimize stalls.
-            player.playImmediately(atRate: 1.0)
+            if !suppressLocalAutoplay {
+                // playImmediately starts at rate 1.0 without waiting to minimize stalls.
+                player.playImmediately(atRate: 1.0)
+            }
         }
         observeItemEndForLooping(item)
     }
@@ -417,7 +439,7 @@ public final class GMPlayerModel: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.loops else { return }
+                guard let self, self.loops, !self.suppressLocalAutoplay else { return }
                 self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
                 self.player.play()
                 self.log.info("loop: restarting from start")

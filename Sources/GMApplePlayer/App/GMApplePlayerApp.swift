@@ -12,6 +12,10 @@ import SwiftUI
 
 @main
 struct GMApplePlayerApp: App {
+    init() {
+        GMCastController.shared.configure()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

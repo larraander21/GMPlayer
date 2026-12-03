@@ -43,6 +43,7 @@ import SwiftUI
         public init(
             player: AVPlayer,
             presentation: GMPlayerPresentation = .current,
+            autoEnterFullScreen _: Bool = true,
             onExitFullScreen _: @escaping () -> Void = {}
         ) {
             self.player = player
@@ -87,6 +88,7 @@ import SwiftUI
         public init(
             player: AVPlayer,
             presentation: GMPlayerPresentation = .current,
+            autoEnterFullScreen _: Bool = true,
             onExitFullScreen _: @escaping () -> Void = {}
         ) {
             self.player = player
@@ -109,28 +111,26 @@ import SwiftUI
     public struct GMPlayerView: UIViewControllerRepresentable {
         private let player: AVPlayer
         private let presentation: GMPlayerPresentation
+        private let autoEnterFullScreen: Bool
         private let onExitFullScreen: () -> Void
 
         /// `onExitFullScreen` fires when the user dismisses the native full-screen
-        /// player (its collapse "X"). The app uses it to return to the landing
-        /// screen, so the native control IS the "back" affordance.
+        /// player (its collapse "X") when `autoEnterFullScreen` is true.
         public init(
             player: AVPlayer,
             presentation: GMPlayerPresentation = .current,
+            autoEnterFullScreen: Bool = true,
             onExitFullScreen: @escaping () -> Void = {}
         ) {
             self.player = player
             self.presentation = presentation
+            self.autoEnterFullScreen = autoEnterFullScreen
             self.onExitFullScreen = onExitFullScreen
         }
 
         public func makeUIViewController(context: Context) -> AVPlayerViewController {
             let vc = AVPlayerViewController()
-            // Always full screen: present the native full-screen player the moment
-            // playback begins (the app autoplays on open). Set BEFORE assigning the
-            // player so the first play triggers the transition. The native player
-            // then owns controls, PiP, and the X-to-dismiss back action.
-            vc.entersFullScreenWhenPlaybackBegins = true
+            vc.entersFullScreenWhenPlaybackBegins = autoEnterFullScreen
             vc.delegate = context.coordinator
             vc.player = player
             vc.showsPlaybackControls = presentation.usesNativeTransportControls
@@ -142,28 +142,33 @@ import SwiftUI
 
         public func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
             if vc.player !== player { vc.player = player }
+            vc.entersFullScreenWhenPlaybackBegins = autoEnterFullScreen
             vc.videoGravity = presentation.videoGravity.avLayerVideoGravity
+            context.coordinator.autoEnterFullScreen = autoEnterFullScreen
             context.coordinator.onExitFullScreen = onExitFullScreen
         }
 
         public func makeCoordinator() -> Coordinator {
-            Coordinator(onExitFullScreen: onExitFullScreen)
+            Coordinator(autoEnterFullScreen: autoEnterFullScreen, onExitFullScreen: onExitFullScreen)
         }
 
         public final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+            var autoEnterFullScreen: Bool
             var onExitFullScreen: () -> Void
 
-            init(onExitFullScreen: @escaping () -> Void) {
+            init(autoEnterFullScreen: Bool, onExitFullScreen: @escaping () -> Void) {
+                self.autoEnterFullScreen = autoEnterFullScreen
                 self.onExitFullScreen = onExitFullScreen
             }
 
-            /// The user tapped the native full-screen collapse button (or swiped to
-            /// dismiss). Tear the player down so the app returns to the landing
-            /// screen, the native dismissal IS the app's "back".
+            /// When `autoEnterFullScreen` is true, dismissing native full screen is the
+            /// app's back action. When inline (`autoEnterFullScreen == false`), collapsing
+            /// user-initiated full screen simply returns to the inline player view.
             public func playerViewController(
                 _: AVPlayerViewController,
                 willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
             ) {
+                guard autoEnterFullScreen else { return }
                 coordinator.animate(alongsideTransition: nil) { [weak self] ctx in
                     guard !ctx.isCancelled else { return }
                     self?.onExitFullScreen()

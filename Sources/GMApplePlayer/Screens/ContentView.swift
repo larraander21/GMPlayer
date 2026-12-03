@@ -10,6 +10,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = GMPlayerModel()
+    @ObservedObject private var cast = GMCastController.shared
     @State private var showURLSheet = false
     @State private var showSettingsSheet = false
     /// Persisted streaming-engine choice (see EngineSettingsSheet). Copied into the
@@ -62,11 +63,22 @@ struct ContentView: View {
             applyEnginePreference()
             model.loops = loopPlayback
             model.airPlayMuxedMode = airPlayMuxedMode
+            model.suppressLocalAutoplay = cast.isCasting
+            wireCastController()
             importer.consumeLaunchArgumentsIfFirstWindow()
         }
         .onChange(of: enginePreference) { _ in applyEnginePreference() }
         .onChange(of: loopPlayback) { model.loops = $0 }
         .onChange(of: airPlayMuxedMode) { model.airPlayMuxedMode = $0 }
+        .onChange(of: cast.isCasting) { casting in
+            model.suppressLocalAutoplay = casting
+            if casting { model.player.pause() }
+        }
+        .onChange(of: model.state) { newState in
+            if case .readyToPlay = newState, cast.isCasting {
+                cast.loadCurrentMedia()
+            }
+        }
         #if os(macOS)
             .focusedSceneValue(\.playerCommands, PlayerCommandActions(
                 openFile: { importer.presentOpenPanel() },
@@ -75,6 +87,28 @@ struct ContentView: View {
                 openRecent: { importer.open(fileURL: $0) }
             ))
         #endif
+    }
+
+    /// Connect GMCastController to this window's model so Cast can hand off the
+    /// active LAN HLS server (`/cast.m3u8`) and keep the local player in sync.
+    private func wireCastController() {
+        cast.localPlayer = model.player
+        cast.sourceProvider = { [weak model] in
+            guard let model, let assetURL = model.streamingAssetURL else { return nil }
+            let url = assetURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("cast.m3u8")
+            let currentSec = model.player.currentTime().seconds
+            let startTime = currentSec.isFinite ? max(0, currentSec) : 0
+            let itemDur = model.player.currentItem?.duration.seconds
+            let duration = model.streamingDuration ?? ((itemDur?.isFinite == true && (itemDur ?? 0) > 0) ? itemDur : nil)
+            return GMCastController.Source(
+                url: url,
+                title: model.sourceName.isEmpty ? "GMPlayer" : model.sourceName,
+                startTime: startTime,
+                duration: duration
+            )
+        }
     }
 
     /// Push the persisted engine preference into the model. Cheap; safe to call often.

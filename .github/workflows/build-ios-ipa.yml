@@ -73,6 +73,12 @@ jobs:
             ls -la build/ci-ios/Build/Products/Release-iphoneos/ || true
             exit 1
           fi
+          echo "Embedded frameworks:"
+          ls -la "$APP/Frameworks/" || true
+          if [ ! -d "$APP/Frameworks/GoogleCast.framework" ]; then
+            echo "::error::GoogleCast.framework not embedded in app bundle"
+            exit 1
+          fi
           rm -rf Payload GMPlayer-iOS.ipa
           mkdir -p Payload
           cp -a "$APP" Payload/
@@ -92,13 +98,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.6"
+          TAG="ios-v0.7"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.6 (AirPlay 2 LongFormVideo Policy + Roku Diagnostics)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 15+) adding AVInitialRouteSharingPolicy=LongFormVideo and AVAudioSession.RouteSharingPolicy.longFormVideo for AirPlay 2 TV/Roku handoff, plus TCP/AVPlayer error diagnostics in Settings."
+              --title "GMPlayer iOS v0.7 (Chromecast / Google Cast + AirPlay + Subtitles)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 16+) integrating Google Cast SDK (4.8.6) with Cast device picker on Landing & Player screens, dedicated /cast.m3u8 muxed HLS route with full CORS headers, expanded remote controls, and local AVPlayer pause/resume sync."
           fi

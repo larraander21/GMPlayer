@@ -10,6 +10,7 @@ import SwiftUI
 
 struct LandingScreen: View {
     @ObservedObject var model: GMPlayerModel
+    @ObservedObject private var cast = GMCastController.shared
     let importer: MediaImportCoordinator
     @Binding var showURLSheet: Bool
     @Binding var showSettingsSheet: Bool
@@ -23,6 +24,9 @@ struct LandingScreen: View {
             Color.gmCanvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                if GMCastController.isSupported {
+                    castTopBar
+                }
                 Spacer()
                 header
                 actionOrStatus
@@ -57,6 +61,32 @@ struct LandingScreen: View {
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { importer.handleDrop($0) }
             .overlay { DropHighlight(active: dropTargeted) }
         #endif
+    }
+
+    private var castTopBar: some View {
+        HStack(spacing: GMSpace.sm) {
+            if cast.isCasting {
+                Button {
+                    cast.presentControls()
+                } label: {
+                    Label(
+                        "Casting to \(cast.deviceName ?? "Chromecast")",
+                        systemImage: "tv.and.mediabox"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+            GMCastButton()
+                .frame(width: 36, height: 36)
+        }
+        .padding(.top, GMSpace.sm)
     }
 
     private var header: some View {

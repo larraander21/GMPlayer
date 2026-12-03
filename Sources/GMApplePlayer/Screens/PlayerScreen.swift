@@ -25,6 +25,7 @@ import SwiftUI
 
 struct PlayerScreen: View {
     @ObservedObject var model: GMPlayerModel
+    @ObservedObject private var cast = GMCastController.shared
     @Binding var showURLSheet: Bool
 
     @StateObject private var controls = ControlsVisibilityModel()
@@ -34,23 +35,46 @@ struct PlayerScreen: View {
     private let presentation = GMPlayerPresentation.current
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
-            // onExitFullScreen fires only on iOS, when the user dismisses the
-            // native full-screen player, that's the app's "back" to the landing
-            // screen. The closure is a no-op on macOS/tvOS (GMPlayerView default).
-            GMPlayerView(player: model.player, onExitFullScreen: { model.stop() })
-                .ignoresSafeArea(presentation.ignoredSafeAreaEdges)
+        Group {
+            if GMCastController.isSupported {
+                VStack(spacing: 0) {
+                    PlayerCastBar(
+                        cast: cast,
+                        title: model.sourceName,
+                        onClose: { model.stop() }
+                    )
+                    ZStack {
+                        GMPlayerView(
+                            player: model.player,
+                            autoEnterFullScreen: false,
+                            onExitFullScreen: { model.stop() }
+                        )
+                        if cast.isCasting {
+                            CastActiveOverlay(cast: cast)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .background(Color.black.ignoresSafeArea())
+            } else {
+                ZStack(alignment: .top) {
+                    Color.black.ignoresSafeArea()
+                    // onExitFullScreen fires only on iOS when autoEnterFullScreen is true.
+                    // The closure is a no-op on macOS/tvOS (GMPlayerView default).
+                    GMPlayerView(player: model.player, onExitFullScreen: { model.stop() })
+                        .ignoresSafeArea(presentation.ignoredSafeAreaEdges)
 
-            if presentation.usesCustomOverlay, controls.isVisible {
-                PlayerTopBar(
-                    monitor: model.monitor,
-                    title: model.sourceName,
-                    showHUD: $showHUD,
-                    onTracks: { showTrackPicker = true },
-                    onClose: { model.stop() }
-                )
-                .zIndex(1)
+                    if presentation.usesCustomOverlay, controls.isVisible {
+                        PlayerTopBar(
+                            monitor: model.monitor,
+                            title: model.sourceName,
+                            showHUD: $showHUD,
+                            onTracks: { showTrackPicker = true },
+                            onClose: { model.stop() }
+                        )
+                        .zIndex(1)
+                    }
+                }
             }
         }
         // macOS: become the QuickTime-style immersive window. No-op off macOS, so
@@ -107,13 +131,11 @@ private struct PlayerInputModifier: ViewModifier {
                 .onAppear { controls.begin() }
                 .onDisappear { controls.cancel() }
         #elseif os(iOS)
-            // The native AVPlayerViewController auto-enters full screen and owns the
-            // whole experience (controls, status bar, home indicator, and the X that
-            // returns to the landing screen). Keep the screen awake so iOS doesn't
-            // suspend the in-process LAN AirPlay HLS server mid-movie.
+            // Keep the screen awake so iOS doesn't suspend the in-process LAN HLS
+            // server mid-movie for AirPlay or Chromecast.
             content
                 .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-                .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+                .onDisappear { UIApplication.shared.isIdleTimerDisabled = GMCastController.shared.isCasting }
         #elseif os(tvOS)
             // The player is swapped in as the window root (no NavigationStack), so
             // the Siri Remote's Menu/Back at the root would otherwise quit the app.

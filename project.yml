@@ -4,7 +4,7 @@ options:
   bundleIdPrefix: com.gm.appleplayer
   deploymentTarget:
     macOS: "12.0"
-    iOS: "15.0"
+    iOS: "16.0"
     tvOS: "15.0"
   createIntermediateGroups: true
 
@@ -12,6 +12,9 @@ options:
 packages:
   GMPlayerKit:
     path: Packages/GMPlayerKit
+  GoogleCast:
+    url: https://github.com/SRGSSR/google-cast-sdk
+    from: 4.8.6
 
 settings:
   base:
@@ -59,6 +62,8 @@ targets:
     dependencies:
       - package: GMPlayerKit
         product: GMPlayerKit
+      - package: GoogleCast
+        product: GoogleCast
     info:
       path: App/Info-iOS.plist
       properties:
@@ -72,9 +77,11 @@ targets:
         UIBackgroundModes:
           - audio
         AVInitialRouteSharingPolicy: LongFormVideo
-        NSLocalNetworkUsageDescription: "GMPlayer uses your local Wi-Fi network to stream remuxed video and subtitles to AirPlay devices."
+        NSLocalNetworkUsageDescription: "GMPlayer uses your local Wi-Fi network to discover Chromecast devices and stream remuxed video and subtitles to AirPlay and Chromecast receivers."
         NSBonjourServices:
           - _gmplayer-hls._tcp
+          - _googlecast._tcp
+          - _CC1AD845._googlecast._tcp
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
