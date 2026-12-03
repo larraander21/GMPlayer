@@ -114,7 +114,7 @@ import Foundation
             }
 
             let targetURL = directPlaylist
-                ? source.url.deletingLastPathComponent().appendingPathComponent("index.m3u8")
+                ? source.url.deletingLastPathComponent().appendingPathComponent("cast/index.m3u8")
                 : source.url
 
             let meta = GCKMediaMetadata(metadataType: .movie)

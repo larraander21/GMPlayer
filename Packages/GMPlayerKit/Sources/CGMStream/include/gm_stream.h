@@ -175,6 +175,11 @@ int gm_stream_make_segment(gm_stream *s, int i, gm_buf *out, char *err, int errl
 /// success, negative on error.
 int gm_stream_make_unit(gm_stream *s, int i, gm_buf *out, int *moov_end, char *err, int errlen);
 
+/// Single-audio muxed variants (selected video + selected audio ONLY, `all_audio = 0`)
+/// for Chromecast / AirScreen receivers that reject or bloat on multi-audio muxed fMP4.
+int gm_stream_make_single_unit(gm_stream *s, int i, gm_buf *out, int *moov_end, char *err, int errlen);
+int gm_stream_make_single_segment(gm_stream *s, int i, gm_buf *out, char *err, int errlen);
+
 /// Close and free the stream.
 void gm_stream_close(gm_stream *s);
 

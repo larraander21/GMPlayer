@@ -33,7 +33,7 @@ extern int gm_auto_select(AVFormatContext *fmt, enum AVMediaType type);
 extern bool gm_codec_is_avf_compatible(enum AVCodecID id);
 
 #define GM_IO_BUFSZ 65536
-#define GM_MAX_SEGS 4096
+#define GM_MAX_SEGS 16384
 #define GM_MAX_STREAMS 64
 #define GM_MAX_OUT 16
 
@@ -783,6 +783,37 @@ int gm_stream_make_segment(gm_stream *s, int i, gm_buf *out, char *err, int errl
     int ret = produce(s, start, end, start, out, &moov_end, err, errlen);
     if (ret < 0) return ret;
     int media = out->len - moov_end;      // keep only moof+mdat...
+    if (media <= 0) { set_err(err, errlen, "empty media segment", 0); return -1; }
+    memmove(out->data, out->data + moov_end, (size_t)media);
+    out->len = media;
+    return 0;
+}
+
+int gm_stream_make_single_unit(gm_stream *s, int i, gm_buf *out, int *moov_end, char *err, int errlen) {
+    if (!s || !out || !moov_end || i < 0 || i >= s->n_seg) {
+        set_err(err, errlen, "bad segment index", 0);
+        return -1;
+    }
+    int me = 0;
+    double start = s->seg_starts[i];
+    double end = (i + 1 < s->n_seg) ? s->seg_starts[i + 1] : s->duration + 1.0;
+    gm_sel sel = { s->video_in, s->audio_in, 0 };
+    int ret = produce_sel(s, start, end, start, sel, out, &me, err, errlen);
+    if (ret < 0) return ret;
+    if (me <= 0 || me >= out->len) { set_err(err, errlen, "bad moov split", 0); return -1; }
+    *moov_end = me;
+    return 0;
+}
+
+int gm_stream_make_single_segment(gm_stream *s, int i, gm_buf *out, char *err, int errlen) {
+    if (!s || !out || i < 0 || i >= s->n_seg) { set_err(err, errlen, "bad segment index", 0); return -1; }
+    int moov_end = 0;
+    double start = s->seg_starts[i];
+    double end = (i + 1 < s->n_seg) ? s->seg_starts[i + 1] : s->duration + 1.0;
+    gm_sel sel = { s->video_in, s->audio_in, 0 };
+    int ret = produce_sel(s, start, end, start, sel, out, &moov_end, err, errlen);
+    if (ret < 0) return ret;
+    int media = out->len - moov_end;
     if (media <= 0) { set_err(err, errlen, "empty media segment", 0); return -1; }
     memmove(out->data, out->data + moov_end, (size_t)media);
     out->len = media;

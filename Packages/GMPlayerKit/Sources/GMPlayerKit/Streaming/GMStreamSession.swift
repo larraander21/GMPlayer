@@ -241,24 +241,28 @@ public final class GMStreamSession {
             let ch = a.channels > 0 ? " \(a.channels)ch" : ""
             parts.append("\(a.codec)\(ch)")
         }
-        return parts.isEmpty ? "unknown" : parts.joined(separator: " · ")
+        let audCount = audioRenditions.count
+        let seg0Dur = segmentCount > 0 ? String(format: "%.1fs", segmentDuration(0)) : "?"
+        parts.append("\(audCount)aud · seg0=\(seg0Dur)")
+        return parts.joined(separator: " · ")
     }
 
     /// Build the multivariant master playlist: the video variant + an EXT-X-MEDIA audio
     /// group (one rendition per playable audio track), or when `muxed` is true, a single
-    /// muxed video+audio variant (`/index.m3u8`) for stricter AirPlay 2 smart TVs.
+    /// muxed video+audio variant (`/index.m3u8` or `/cast/index.m3u8`).
     public func masterPlaylist(
         scheme: String,
         host: String,
         muxed: Bool = false,
-        includeSubtitles: Bool = true
+        includeSubtitles: Bool = true,
+        castRoute: Bool = false
     ) -> String {
         let base = "\(scheme)://\(host)"
         let auds = audioRenditions
         var s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
 
         // All distinct audio codec tokens (CODECS must cover the active audio codec).
-        // When muxed, only the single selected audio track is present in /index.m3u8.
+        // When muxed, only the single selected audio track is present in /cast/index.m3u8.
         var audioCodecTokens: [String] = []
         if muxed {
             if let sel = auds.first(where: { $0.sourceIndex == selectedAudioIndex }) ?? auds.first {
@@ -354,7 +358,7 @@ public final class GMStreamSession {
         s += ",CLOSED-CAPTIONS=NONE"
         if !muxed, !auds.isEmpty { s += ",AUDIO=\"aud\"" }
         if includeSubtitles, !subs.isEmpty || !extSubs.isEmpty { s += ",SUBTITLES=\"subs\"" }
-        let mediaPath = muxed ? "index.m3u8" : "video/index.m3u8"
+        let mediaPath = castRoute ? "cast/index.m3u8" : (muxed ? "index.m3u8" : "video/index.m3u8")
         s += "\n\(base)/\(mediaPath)\n"
         return s
     }
@@ -474,6 +478,74 @@ public final class GMStreamSession {
         unit0Lock.lock()
         cachedInit = initData
         cachedSeg0 = seg0Data
+        unit0Lock.unlock()
+    }
+
+    // ── Single-audio muxed Cast rendition (/cast/index.m3u8, /cast/init.mp4, /cast/segN.m4s) ──
+
+    private var cachedCastInit: Data?
+    private var cachedCastSeg0: Data?
+
+    /// Single-audio muxed media playlist for Chromecast / AirScreen receivers.
+    public func castPlaylist(scheme: String, host: String) -> String {
+        mediaPlaylist(prefix: "\(scheme)://\(host)/cast", initName: "init.mp4")
+    }
+
+    public func castInitSegment() throws -> Data {
+        unit0Lock.lock()
+        let fast = cachedCastInit
+        unit0Lock.unlock()
+        if let fast { return fast }
+        return try queue.sync {
+            unit0Lock.lock()
+            let existing = cachedCastInit
+            unit0Lock.unlock()
+            if let existing { return existing }
+            try buildCastUnit0Locked()
+            unit0Lock.lock()
+            defer { unit0Lock.unlock() }
+            return cachedCastInit ?? Data()
+        }
+    }
+
+    public func castSegment(_ i: Int) throws -> Data {
+        if i == 0 {
+            unit0Lock.lock()
+            let fast = cachedCastSeg0
+            unit0Lock.unlock()
+            if let fast { return fast }
+        }
+        return try queue.sync {
+            guard let h = handle else { throw GMStreamError.segmentFailed("closed") }
+            if i == 0 {
+                unit0Lock.lock()
+                let existing = cachedCastSeg0
+                unit0Lock.unlock()
+                if let existing { return existing }
+                try buildCastUnit0Locked()
+                unit0Lock.lock()
+                defer { unit0Lock.unlock() }
+                return cachedCastSeg0 ?? Data()
+            }
+            return try Self.build { buf, err in gm_stream_make_single_segment(h, Int32(i), buf, err, 256) }
+        }
+    }
+
+    private func buildCastUnit0Locked() throws {
+        guard let h = handle else { throw GMStreamError.segmentFailed("closed") }
+        var moovEnd: Int32 = 0
+        let unit = try Self.build { buf, err in
+            withUnsafeMutablePointer(to: &moovEnd) { mp in
+                gm_stream_make_single_unit(h, 0, buf, mp, err, 256)
+            }
+        }
+        let split = Int(moovEnd)
+        guard split > 0, split < unit.count else { throw GMStreamError.segmentFailed("bad moov split") }
+        let initData = unit.subdata(in: 0 ..< split)
+        let seg0Data = unit.subdata(in: split ..< unit.count)
+        unit0Lock.lock()
+        cachedCastInit = initData
+        cachedCastSeg0 = seg0Data
         unit0Lock.unlock()
     }
 

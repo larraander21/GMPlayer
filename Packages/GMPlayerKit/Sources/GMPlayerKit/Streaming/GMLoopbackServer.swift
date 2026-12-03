@@ -326,11 +326,20 @@ public final class GMLoopbackServer {
                             scheme: "http",
                             host: host,
                             muxed: muxedMaster || isCast,
-                            includeSubtitles: !isCast
+                            includeSubtitles: !isCast,
+                            castRoute: isCast
                         ).utf8
                     )
                 }
                 contentType = m3u
+            case "cast":
+                (body, contentType) = try renditionResource(
+                    leaf: name,
+                    host: host,
+                    playlist: { self.session.castPlaylist(scheme: "http", host: $0) },
+                    initSeg: { try self.session.castInitSegment() },
+                    segment: { try self.session.castSegment($0) }
+                )
             case "video":
                 (body, contentType) = try renditionResource(
                     leaf: name,
@@ -534,7 +543,7 @@ public final class GMLoopbackServer {
         close: Bool,
         logPath: String?
     ) {
-        let chunkSize = 256 * 1024
+        let chunkSize = 1024 * 1024
         let remaining = data.count - offset
         if remaining <= chunkSize {
             let tail = offset == 0 ? data : data.subdata(in: offset ..< data.count)

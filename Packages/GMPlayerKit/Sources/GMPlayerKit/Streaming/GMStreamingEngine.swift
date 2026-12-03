@@ -90,7 +90,7 @@ public enum GMStreamingEngine {
     public static func makePlayback(
         input: String,
         preference: Preference? = nil,
-        targetSegmentSeconds: Double = 6.0,
+        targetSegmentSeconds: Double = 2.0,
         externalSubtitles: [GMExternalSubtitle] = [],
         allowLAN: Bool = true,
         muxedMaster: Bool = false,
@@ -111,7 +111,7 @@ public enum GMStreamingEngine {
     public static func makePlayback(
         input: String,
         engine: Kind,
-        targetSegmentSeconds: Double = 6.0,
+        targetSegmentSeconds: Double = 2.0,
         externalSubtitles: [GMExternalSubtitle] = [],
         allowLAN: Bool = true,
         muxedMaster: Bool = false,

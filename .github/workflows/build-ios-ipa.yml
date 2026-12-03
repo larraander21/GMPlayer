@@ -98,13 +98,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.10"
+          TAG="ios-v0.11"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.10 (Paced 256KB Chunked Wi-Fi HTTP Send + Bandwidth Ceiling Fix)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 16+) streaming HTTP responses in paced 256KB chunks with a 30s graceful FIN close so large multi-MB HLS segments (e.g. 29MB seg0.m4s) never get cut off over Wi-Fi on Chromecast/AirScreen/AirPlay, plus higher BANDWIDTH ceiling to avoid err -12318."
+              --title "GMPlayer iOS v0.11 (2s Segments + Single-Audio /cast/ Muxed Stream + 1MB Wi-Fi Chunks)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 16+) lowering target segment duration to 2.0s (with GM_MAX_SEGS=16384), adding dedicated single-audio /cast/index.m3u8 muxed segments (stripping extra audio tracks so Cast segments stay small and fast), and increasing paced Wi-Fi HTTP chunks to 1MB."
           fi
