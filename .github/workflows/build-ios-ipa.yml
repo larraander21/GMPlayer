@@ -92,13 +92,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="ios-v0.5"
+          TAG="ios-v0.6"
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" GMPlayer-iOS.ipa --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release create "$TAG" GMPlayer-iOS.ipa \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "GMPlayer iOS v0.5 (AirPlay 2 LAN Fix + Muxed Smart TV Mode + Diagnostics)" \
-              --notes "Unsigned iOS Release build (arm64, iOS 15+) with Bonjour Local Network permission trigger, concurrent LAN HTTP server, RFC 6381 HLS CODECS, CLOSED-CAPTIONS=NONE, Smart TV Muxed AirPlay toggle, and live AirPlay LAN diagnostics in Settings."
+              --title "GMPlayer iOS v0.6 (AirPlay 2 LongFormVideo Policy + Roku Diagnostics)" \
+              --notes "Unsigned iOS Release build (arm64, iOS 15+) adding AVInitialRouteSharingPolicy=LongFormVideo and AVAudioSession.RouteSharingPolicy.longFormVideo for AirPlay 2 TV/Roku handoff, plus TCP/AVPlayer error diagnostics in Settings."
           fi

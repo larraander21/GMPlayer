@@ -149,6 +149,11 @@ public final class GMPlayerModel: ObservableObject {
         if let token = endObserver { NotificationCenter.default.removeObserver(token)
             endObserver = nil
         }
+        if let token = errorLogObserver { NotificationCenter.default.removeObserver(token)
+            errorLogObserver = nil
+        }
+        externalPlaybackObs?.invalidate()
+        externalPlaybackObs = nil
         streaming = nil
         cleanupTemp()
         state = .idle
@@ -380,11 +385,33 @@ public final class GMPlayerModel: ObservableObject {
         observeItemEndForLooping(item)
     }
 
+    private var errorLogObserver: NSObjectProtocol?
+    private var externalPlaybackObs: NSKeyValueObservation?
+
     /// Restart from the start when the item reaches the end, IF looping is on. Uses a
     /// seek-and-play on the same item (no AVPlayerLooper / AVQueuePlayer churn, so the
     /// streaming server and current item stay alive). Replaces any prior observer.
     private func observeItemEndForLooping(_ item: AVPlayerItem) {
         if let token = endObserver { NotificationCenter.default.removeObserver(token) }
+        if let token = errorLogObserver { NotificationCenter.default.removeObserver(token) }
+        externalPlaybackObs?.invalidate()
+
+        #if os(iOS) || os(tvOS)
+            externalPlaybackObs = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { p, _ in
+                let active = p.isExternalPlaybackActive
+                GMLoopbackServer.recordPlayerNote(active ? "external active" : "local only")
+            }
+        #endif
+
+        errorLogObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemNewErrorLogEntry, object: item, queue: .main
+        ) { [weak item] _ in
+            if let ev = item?.errorLog()?.events.last {
+                let comment = ev.errorComment ?? ev.errorDomain
+                GMLoopbackServer.recordPlayerNote("err \(ev.errorStatusCode): \(comment)")
+            }
+        }
+
         player.actionAtItemEnd = loops ? .none : .pause
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main

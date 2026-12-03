@@ -16,11 +16,16 @@ import Foundation
         static func activatePlayback() {
             let session = AVAudioSession.sharedInstance()
             do {
-                try session.setCategory(.playback, mode: .moviePlayback)
+                try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
                 try session.setActive(true)
             } catch {
-                // Non-fatal: playback still works inline; only PiP/background needs this.
-                NSLog("GMAudioSession: failed to activate playback session: \(error.localizedDescription)")
+                // Fall back to default policy if longFormVideo fails on an older OS/route.
+                do {
+                    try session.setCategory(.playback, mode: .moviePlayback)
+                    try session.setActive(true)
+                } catch {
+                    NSLog("GMAudioSession: failed to activate playback session: \(error.localizedDescription)")
+                }
             }
         }
     }

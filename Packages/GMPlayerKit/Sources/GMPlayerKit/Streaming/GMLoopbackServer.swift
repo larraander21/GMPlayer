@@ -53,25 +53,40 @@ public final class GMLoopbackServer {
     private static var diagServerURL = "Not started yet"
     private static var diagLocalRequests = 0
     private static var diagExternalRequests = 0
+    private static var diagExternalConnections = 0
+    private static var diagLastLocalPath = ""
     private static var diagLastExternalClient = ""
     private static var diagLastExternalPath = ""
+    private static var diagPlayerNote = ""
 
     public static var currentWiFiIP: String? {
         localWiFiIPv4()
+    }
+
+    public static func recordPlayerNote(_ note: String) {
+        diagLock.lock()
+        diagPlayerNote = note
+        diagLock.unlock()
     }
 
     public static var diagnosticSummary: String {
         diagLock.lock()
         defer { diagLock.unlock() }
         var lines = ["Server: \(diagServerURL)"]
-        lines.append("Requests: \(diagLocalRequests) local · \(diagExternalRequests) external (TV/AirPlay)")
+        lines.append("Requests: \(diagLocalRequests) local · \(diagExternalRequests) external (TCP: \(diagExternalConnections))")
+        if !diagLastLocalPath.isEmpty {
+            lines.append("Last local: \(diagLastLocalPath)")
+        }
         if !diagLastExternalClient.isEmpty {
             lines.append("Last TV: \(diagLastExternalClient) → \(diagLastExternalPath)")
+        }
+        if !diagPlayerNote.isEmpty {
+            lines.append("AirPlay: \(diagPlayerNote)")
         }
         return lines.joined(separator: "\n")
     }
 
-    private func recordRequest(endpoint: NWEndpoint, path: String) {
+    private func isLocalEndpoint(_ endpoint: NWEndpoint) -> (isLocal: Bool, clientIP: String) {
         var clientIP = ""
         if case let .hostPort(host, _) = endpoint {
             clientIP = "\(host)"
@@ -82,9 +97,15 @@ public final class GMLoopbackServer {
             || clientIP == "::ffff:127.0.0.1"
             || clientIP == advertisedHost
             || clientIP == "::ffff:\(advertisedHost)"
+        return (isLocal, clientIP)
+    }
+
+    private func recordRequest(endpoint: NWEndpoint, path: String) {
+        let (isLocal, clientIP) = isLocalEndpoint(endpoint)
         Self.diagLock.lock()
         if isLocal {
             Self.diagLocalRequests += 1
+            Self.diagLastLocalPath = path
         } else {
             Self.diagExternalRequests += 1
             Self.diagLastExternalClient = clientIP
@@ -167,8 +188,11 @@ public final class GMLoopbackServer {
         Self.diagServerURL = url.absoluteString + (muxedMaster ? "master.m3u8 (muxed)" : "master.m3u8")
         Self.diagLocalRequests = 0
         Self.diagExternalRequests = 0
+        Self.diagExternalConnections = 0
+        Self.diagLastLocalPath = ""
         Self.diagLastExternalClient = ""
         Self.diagLastExternalPath = ""
+        Self.diagPlayerNote = ""
         Self.diagLock.unlock()
         return url
     }
@@ -181,6 +205,13 @@ public final class GMLoopbackServer {
     // MARK: - Connection handling
 
     private func accept(_ conn: NWConnection) {
+        let (isLocal, clientIP) = isLocalEndpoint(conn.endpoint)
+        if !isLocal {
+            Self.diagLock.lock()
+            Self.diagExternalConnections += 1
+            if Self.diagLastExternalClient.isEmpty { Self.diagLastExternalClient = clientIP }
+            Self.diagLock.unlock()
+        }
         conn.start(queue: queue)
         receive(on: conn, buffer: Data())
     }
